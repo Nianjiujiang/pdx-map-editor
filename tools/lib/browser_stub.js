@@ -1363,6 +1363,10 @@ Object.defineProperty(_C, 'labels', { get: function () { return labels; }, enume
    测"选了一张 EU4 的图，术语应该跟着变成 EU4"就会假失败 ✗ —— 所以也改成活取 ✓ */
 Object.defineProperty(_C, 'GAME', { get: function () { return GAME; }, enumerable: true });
 Object.defineProperty(_C, 'TIER_BADGE', { get: function () { return TIER_BADGE; }, enumerable: true });
+/* AVAILABLE_MAPS 也是 boot 里才填的模块级 let，而且导入 / 删除地图包会**改它的内容**
+   （跨包搜索借的就是这份清单）—— 拷值等于永远停在 boot 那一瞬间，测
+   "本页导入的包进没进清单"会假失败 ✗ 所以同样活取 ✓ */
+Object.defineProperty(_C, 'AVAILABLE_MAPS', { get: function () { return AVAILABLE_MAPS; }, enumerable: true });
 /* ⚠ TIER_HOTKEY 也是 boot 里按层数**重新生成**的模块级 let ✓
  *   拷值 = 永远停在初值 1~5 ✗ 测"快捷键只编地理层"就会假失败 ✓
  *   ⚠ 这段在**模板字符串**里 ✗ 注释里不许出现反引号（会把模板截断 ✓）
