@@ -2213,7 +2213,9 @@ function applySide(side) {
  */
 function markPaint() {
   state._paintSeq = (state._paintSeq || 0) + 1;  state._paintAnyFor = null;     // 作废：下一帧同步时按新数组重扫
-
+  /* 又动了手绘层 → 仓库里那份已经不是最新的，关页面前要重新提醒
+   * （否则保存一次之后随便怎么改都不会再提示，等于把"未保存"保护关掉了） */
+  state._exported = false;
 }
 
 function recomputePainted() {
@@ -2885,7 +2887,7 @@ function shownEraTier() {
  */
 function applyEraPaint() {
   const era = shownEraTier();
-  if (era < 0) { toast('当前没有显示剧本'); return; }
+  if (era < 0) { toast('当前没有显示剧本', false, true); return; }
   const pd = renderer && renderer.paintData;
   if (!pd || !state.meta) return;
   const n = state.meta.numProvinces;
@@ -2906,15 +2908,18 @@ function applyEraPaint() {
     todo.push({ pid, c, nm: String(displayedLabel(pid, tid) || '').trim() });
   }
   if (!todo.length) {
-    toast(era === blankTierIndex() ? '这个空白剧本里没有国家' : '这个剧本里没有可上色的地块');
+    toast(era === blankTierIndex() ? '这个空白剧本里没有国家' : '这个剧本里没有可上色的地块', false, true);
     return;
   }
   const snaps = snapshotPidsList(todo.map((t) => t.pid));
-  /* 只落剧本国名；没有国名的格子写占位符空 （跟「仅上色」的取名规则一致）*/
+  /* 标记：默认落剧本国名（没有就落占位符空）。
+   * 「仅上色」按设置的口径办 —— 只上色、标记补画笔名（与 paintPids 一致）。
+   * 这个函数只碰 alpha==0 的格子，所以不存在"覆盖已有标记"这回事。 */
+  const brushNm = String(state.brushLabel || '').trim() || LABEL_BLANK;
   const lidOf = new Map();
   for (const t of todo) {
     renderer.setPaint(t.pid, t.c[0] | 0, t.c[1] | 0, t.c[2] | 0, 255);
-    const nm = t.nm || LABEL_BLANK;
+    const nm = colorOnly ? brushNm : (t.nm || LABEL_BLANK);
     if (!lidOf.has(nm)) lidOf.set(nm, labelIdOf(nm));
     const lid = lidOf.get(nm);
     renderer.setPaintLabel(t.pid, lid >= 0 ? lid : 0);
@@ -2929,7 +2934,7 @@ function applyEraPaint() {
   scheduleSave();   // 一次铺数千格，与 paintPids 一样走防抖存档。
   if (state.hover && state.hover.pid) renderHoverCard(state.hover.pid);
   LOG.event('涂色', `运用剧本涂色：${todo.length} 格` + (colorOnly ? '（仅上色）' : ''));
-  toast(`已按剧本上色 ${todo.length} 格`);
+  toast(`已按剧本上色 ${todo.length} 格`, false, true);
 }
 
 /**
@@ -3139,6 +3144,10 @@ function clampCamera() {
 }
 
 function invalidate() {
+  /* 整图导出期间不动相机：导出按块写 setView，界面上任何一次平移 / 缩放
+   * 都会在分块的 await 窗口里把它改成编辑视图，那一块就按错误视角画进 PNG。
+   * 导出结束的 finally 里会自己 restore 并再调一次 invalidate。 */
+  if (_exportDlg.busy) { labelDirty = true; return; }
   clampCamera();
   const v = viewRect();
   renderer.setView(v.x, v.y, v.w, v.h);
@@ -3158,16 +3167,24 @@ function invalidate() {
 let _labelIdleTimer = 0;
 /* 拖动 / 缩放时画布降低的分辨率。 边界逐像素计算，单帧开销与画布像素数成正比，拖动时降一档可保证跟手。
  *   0.7 → 像素数 ×0.49；手停下 250ms 后由 noteViewMotion 中的定时器调回 1 并补一帧。
- *   `?motion=0.55` 自行调整 / `?motion=1` 完全关闭，改地址栏即可，无需重新打包。
+ *   `?motion=0.55` 自行调整 / `?motion=0` 或 `?motion=1` 完全关闭（0 与 1 同义，
+ *   0 当作"关"更符合直觉，别让 0 落进 parseFloat 的假值兜底）。改地址栏即可，无需重新打包。
  */
 const MOTION_SCALE = (() => {
   try {
     const m = /[?&]motion=([0-9.]+)/.exec(location.search);
-    if (m) return Math.min(1, Math.max(0.4, parseFloat(m[1]) || 1));
+    if (m) {
+      const v = parseFloat(m[1]);
+      if (Number.isFinite(v)) return v <= 0 ? 1 : Math.min(1, Math.max(0.4, v));
+    }
   } catch (e) { /* */ }
   return 0.7;
 })();
 function noteViewMotion() {
+  /* 整个"运动收敛"是一套的：降分辨率 / 标签节流 / 面板收窄模糊。
+   * `?motion=1` 说的是完全关闭，那就三样都不做 —— 只跳过降分辨率、
+   * 另外两样照旧，等于"关了一半"。 */
+  if (MOTION_SCALE >= 1) return;
   if (labels && labels.frameBudgetMs !== undefined) labels.frameBudgetMs = 12;
   if (renderer) renderer.motionScale = MOTION_SCALE;
   /* 皮肤为液态玻璃：大面板的 backdrop blur 每帧重算开销较大
@@ -3190,6 +3207,9 @@ function noteViewMotion() {
 }
 
 function panBy(dx, dy, ratio) {
+  /* 整图导出期间不响应视角操作（见 invalidate 里同一道闸）：
+   * 方向键按住会连发，导出每块之间都要 await，松手太晚就撞进窗口 */
+  if (_exportDlg.busy) return;
   const v = viewRect();
   state.cam.cx += dx * v.w * ratio;
   state.cam.cy += dy * v.h * ratio;
@@ -3198,6 +3218,7 @@ function panBy(dx, dy, ratio) {
 }
 
 function fitView() {
+  if (_exportDlg.busy) return;                 // 导出期间不动相机（见 invalidate）
   const stage = $('stage');
   /* 视口会瞬时塌成 0×0（切后台 / 嵌入容器；实测进图那几秒约一半概率出现）。
  *     此时量出的「适配缩放」为 0，写入即黑屏。
@@ -3223,6 +3244,7 @@ function screenToMap(clientX, clientY) {
 }
 
 function zoomBy(factor, anchorX, anchorY) {
+  if (_exportDlg.busy) return;                 // 同上：导出期间不动相机
   const before = screenToMap(anchorX, anchorY);
   state.cam.scale = clamp(state.cam.scale * factor, minScale(), 12);
   const after = screenToMap(anchorX, anchorY);
@@ -5582,6 +5604,11 @@ function jumpToResult(tid) {
 function runSearch() {
   const q = $('search').value.trim().toLowerCase();
   const box = $('results');
+  /* 每跑一次都推进序号：任何在途的跨包查询（读别的包的 meta 有真实延迟）
+   * 返回时都能认出自己已过期。只在"无本地结果"那条早退路径自增的话，
+   * 关掉开关后重搜、或从无结果变成有结果时，旧结果仍会写进面板
+   * （表现为计数被改写、或开关关了还冒出一行「其他地图包里也没有这个国家」） */
+  const _seqNow = ++_xgSeq;
   if (!q) {
     box.innerHTML = `<p class="empty">${GAME.searchHint}</p>`;
     $('search-count').textContent = '';
@@ -5634,8 +5661,7 @@ function runSearch() {
     box.innerHTML = '<p class="empty">没找到</p>';
     $('search-count').textContent = '';
     searchHits = [];
-    const _xseq = ++_xgSeq;
-    if (searchCrossOn()) _xgFill(q, _xseq, 0, box, true);
+    if (searchCrossOn()) _xgFill(q, _seqNow, 0, box, true);
     return;
   }
   // 按 tag 去重：同一个国家在三个年代各有一份节点，搜索里只该出一条
@@ -5728,7 +5754,7 @@ function runSearch() {
   }
   /* 当前地图搜完后，再查询「其他剧本中是否存在该国家」。 仅加国家行（tag），不加地区 / 省份：地区划分因图而异。
  */
-  if (searchCrossOn()) _xgFill(q, ++_xgSeq, _shown, box, false);
+  if (searchCrossOn()) _xgFill(q, _seqNow, _shown, box, false);
 }
 
 /** 「跨剧本搜国家」开关现在开着吗 （元素不在时按关算）*/
@@ -7505,11 +7531,25 @@ async function renderSaveMapList() {
       ov.textContent = '覆盖';
       ov.onclick = async (ev) => {
         if (ev && ev.stopPropagation) ev.stopPropagation();
-        if (!confirm('用当前的涂色覆盖「' + (rec.name || '未命名') + '」？')) return;
+        /* 覆盖也要把底图信息一起改掉：mapKey 留着旧底图的话，等会儿在这张图上
+         * 载入会过不了校验（反之回到旧底图又会放进来一份别的图的内容） */
+        const m = state.meta;
+        const nextKey = mapKeyOf(m);
+        if (rec.mapKey && nextKey && rec.mapKey !== nextKey) {
+          if (!window.confirm('「' + (rec.name || '未命名') + '」是在另一张底图上存的，'
+              + '覆盖会把它改成当前「' + ((m && m.label) || '') + '」的涂色。继续？')) return;
+        }
+        if (!window.confirm('用当前的涂色覆盖「' + (rec.name || '未命名') + '」？')) return;
         try {
           rec.project = projectData();
           rec.updated = Date.now();
+          rec.mapKey = nextKey;
+          rec.base = String((m && m.label) || '');
+          rec.game = String((m && m.game) || rec.game || '');
+          rec.emb = String(state.mapEmb || '');
+          rec.build = appBuild();
           await putMap(rec);
+          state._exported = true;       // 仓库里已经是最新一份
           toast('已覆盖「' + (rec.name || '未命名') + '」', false, true);
           renderSaveMapList();
         } catch (err) {
@@ -7541,21 +7581,48 @@ async function openSaveMapDialog(mode) {
   }
 }
 
-/** 从存档载入：暂存到 sessionStorage，刷新回选图页再挑底图 */
+/** 从存档载入：就地替换当前涂色，不走暂存与刷新 */
 function loadStoreRec(rec) {
   if (!rec || !rec.project) return;
   const pd = renderer && renderer.paintData;
   const n = state.meta ? state.meta.numProvinces : 0;
+  /* 底图对不上就拦下来：存档按最细层 key 记，换一张底图后同名 key 指向的
+   * 未必是同一块地，直接套会静默错位；更糟的是这里会先清空当前涂色，
+   * 而清空后没有撤销可退（下面整份替换会清历史）。
+   * mapKey 为空的是裸工程（旧导出 / 外部 json），没有底图信息，照旧放行。 */
+  const wantKey = String(rec.mapKey || '');
+  const hereKey = mapKeyOf(state.meta);
+  if (wantKey && hereKey && wantKey !== hereKey) {
+    toast('这份存档是在另一张底图上存的，不能用「' + ((state.meta && state.meta.label) || '') + '」载入。'
+      + '请回到存档对应的那张地图再载入。', true, true);
+    return;
+  }
   let has = false;
   for (let q = 1; q < n; q++) { if (pd && pd[q * 4 + 3] > 0) { has = true; break; } }
-  if (has && !confirm('载入会用「' + (rec.name || '未命名') + '」覆盖当前地图上的涂色，继续？')) return;
-  const box = $('save-map');
-  if (box) box.hidden = true;
+  if (has && !window.confirm('载入会用「' + (rec.name || '未命名') + '」覆盖当前地图上的涂色，继续？')) return;
+  const pids = [];
+  for (let q = 1; q < n; q++) { if (pd && pd[q * 4 + 3] > 0) pids.push(q); }
+  /* 快照留在 try 外面：抛错时也能照原样写回去
+   * （外部导入的存档 project 字段可以任意，applyProject 抛错完全可能） */
+  const snaps = pids.length ? snapshotPidsList(pids) : [];
+  const restore = () => {
+    for (const s0 of snaps) applySide(s0);
+    recomputePainted();
+    blocksDirty = true;
+    labelDirty = true;
+    if (renderer) renderer.dirty = true;
+    renderHoverCard(state.hover.pid);
+  };
   try {
-    const pids = [];
-    for (let q = 1; q < n; q++) { if (pd && pd[q * 4 + 3] > 0) pids.push(q); }
-    if (pids.length) paintPidsAsOne(pids, null);
+    if (pids.length) paintPids(pids, null);
     const got = applyProject(rec.project) || 0;
+    if (!got) {
+      /* 一条都对不上：把刚擦掉的涂色原样写回去，历史也不动。
+       * （旧写法是擦完再报"没有能识别的涂色"，玩家白丢整张图且撤销不了） */
+      restore();
+      toast('这份存档在「' + ((state.meta && state.meta.label) || '') + '」上没有能识别的涂色，已保留原样。', true, true);
+      return;
+    }
     /* 整份替换：旧历史记的是上一份涂色，撤回去只会得到半截状态 */
     state.history.undo.length = 0;
     state.history.redo.length = 0;
@@ -7565,15 +7632,16 @@ function loadStoreRec(rec) {
     labelDirty = true;
     if (renderer) renderer.dirty = true;
     renderHoverCard(state.hover.pid);
-    if (got) {
-      state._exported = true;
-      toast('已载入「' + (rec.name || '未命名') + '」：' + got + ' 处涂色', false, true);
-      LOG.event('载入存档', (rec.name || '') + ' · ' + got + ' 处');
-    } else {
-      toast('这份存档在「' + ((state.meta && state.meta.label) || '') + '」上没有能识别的涂色。', true, true);
-    }
+    const box = $('save-map');
+    if (box) box.hidden = true;
+    state._exported = true;
+    toast('已载入「' + (rec.name || '未命名') + '」：' + got + ' 处涂色', false, true);
+    LOG.event('载入存档', (rec.name || '') + ' · ' + got + ' 处');
   } catch (e) {
-    toast('载入失败：' + (e && e.message || e), true, true);
+    /* 中途抛错：当前涂色已被擦掉，先按快照还原再报错
+     * （外部导入的存档是别人的 JSON，不能赌它一定套得进去） */
+    restore();
+    toast('载入失败：' + (e && e.message || e) + '，已保留原涂色。', true, true);
   }
 }
 
@@ -8425,6 +8493,9 @@ function bindEvents() {
   let flagTouchAt = -1e9;       // 上次用触摸处理旗帜的时间（用于拦掉重复的合成 mousedown）
   stage.addEventListener('touchstart', (e) => {
     if (state.tool !== 'flag' || e.touches.length !== 1) { flagTap = null; return; }
+    /* 导出框选期间画布工具全停：框选层是 stage 的子节点、也不在 onWidget 名单里，
+     * 不挡这一句的话抬手指会弹出选图框（与「框选期间工具全部停用」矛盾） */
+    if (_exportDlg.picking) { flagTap = null; return; }
     if (onWidget(e.target)) return;
     const t = e.touches[0];
     flagTap = { x: t.clientX, y: t.clientY };
@@ -14022,6 +14093,7 @@ window.addEventListener('unhandledrejection', (e) => {
  * 按 F5 丢失半小时的涂色后，再看到说明也无济于事
  * 因此仅在「有改动且尚未导出」时询问一次
  * · 存过地图仓库 / 导出过 / 导入过工程 → 视为已有备份，不再提示
+ *   （之后又涂了会由 markPaint 清掉这个标记，重新开始提醒）
  * · 「回主菜单」有自己的暂存（goHome → stashNow）→ 不算丢失
  */
 window.addEventListener('beforeunload', (e) => {
@@ -14732,8 +14804,27 @@ function cpBind() {
     const t = ev.target;
     if (pop.contains(t)) return;
     if (t && t.closest && t.closest('input[type="color"]')) return;
-    /* 收起这一次点击不要落到画布上（否则关闭面板时会顺带涂上一笔） */
+    /* 收起这一次点击不要落到画布上（否则关闭面板时会顺带涂上一笔）。
+     * pointerdown 的 stopPropagation 只拦住 pointerdown 自身：
+     * 兼容 mousedown 与独立的 touchstart 照旧派发，而落笔正挂在那两者上
+     * （桌面见 stage 的 mousedown，手机见 mobile_js 的 touchstart）。
+     * 所以这里把紧随其后的那一次也拦掉 —— 只拦这一次，超时即解绑。 */
     ev.stopPropagation();
+    let done = false;
+    const off = () => {
+      done = true;
+      document.removeEventListener('mousedown', swallow, true);
+      document.removeEventListener('touchstart', swallow, true);
+    };
+    /* 只吃紧接着的那一击：拦到就解绑，不留给下一次点击 */
+    const swallow = (e2) => {
+      try { e2.stopPropagation(); } catch (_) { /* 忽略 */ }
+      if (e2.cancelable !== false) { try { e2.preventDefault(); } catch (_) { /* 忽略 */ } }
+      off();
+    };
+    document.addEventListener('mousedown', swallow, true);
+    document.addEventListener('touchstart', swallow, true);
+    setTimeout(() => { if (!done) off(); }, 400);
     cpClose();
   }, true);
   document.addEventListener('keydown', (ev) => {
