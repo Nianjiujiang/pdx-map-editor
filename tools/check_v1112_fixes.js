@@ -218,6 +218,124 @@ function paintablePid(ex) {
     ok('保存成功 → 浮条写出存档名', shown() && /回归自检/.test(msg), msg || '什么都没显示 ✗');
   }
 
+  /* ================================================================ */
+  console.log('\n===== ⑤ 载入别张底图的存档不毁当前涂色 =====');
+  {
+    const { ex } = await bootOnce({ pack });
+    const pid = paintablePid(ex);
+    if (pid > 0) {
+      ex.setBrushLabel('KEEP');
+      ex.paintPidsAsOne([pid], [9, 9, 9]);
+      ex.recomputePainted();
+    }
+    const before = ex.state.changed.size;
+    /* 造一条"底图不同"的存档：mapKey 换掉，内容照旧 */
+    const rec = {
+      id: 'sm_test_mismatch', name: '别张底图', game: (ex.state.meta && ex.state.meta.game) || 'ck3',
+      mapKey: 'some|other|map|key', project: ex.projectData(),
+    };
+    ex.loadStoreRec ? ex.loadStoreRec(rec) : null;
+    if (!ex.loadStoreRec) {
+      console.log('  （loadStoreRec 未导出，跳过）');
+    } else {
+      /* 有内容会先弹 confirm：桩里 window.confirm 默认 true */
+      const after = ex.state.changed.size;
+      ok('底图对不上 → 当前涂色原样保留', after === before, `${before} → ${after}`);
+      const pd = ex.renderer.paintData;
+      ok('那一格仍是有色的', !!pd && pd[pid * 4 + 3] > 0,
+         pd ? `alpha=${pd[pid * 4 + 3]}` : '没有 paintData');
+    }
+  }
+
+  /* ================================================================ */
+  console.log('\n===== ⑥ 点外部收起调色器不会顺带涂一笔 =====');
+  {
+    const { env } = await bootOnce({ pack });
+    const html = fs.readFileSync(LOADER, 'utf8');
+    /* 行为在真浏览器里验；这里钉住实现要点：pointerdown 之后要补拦 mousedown / touchstart */
+    ok('调色器外部收起补拦了 mousedown', /addEventListener\('mousedown',\s*swallow/.test(html),
+       /addEventListener\('mousedown',\s*swallow/.test(html) ? '在 ✓' : '没有（点地图会涂一笔）✗');
+    ok('调色器外部收起补拦了 touchstart', /addEventListener\('touchstart',\s*swallow/.test(html),
+       /addEventListener\('touchstart',\s*swallow/.test(html) ? '在 ✓' : '没有（手机点一下就涂）✗');
+  }
+
+  /* ================================================================ */
+  console.log('\n===== ⑦ 整图导出期间不动相机 =====');
+  {
+    const html = fs.readFileSync(LOADER, 'utf8');
+    const guards = [
+      ['invalidate', /function invalidate\(\) \{\s*\n\s*\/\*[\s\S]{0,400}?_exportDlg\.busy/],
+      ['panBy', /function panBy\([\s\S]{0,200}?_exportDlg\.busy\) return/],
+      ['zoomBy', /function zoomBy\([\s\S]{0,200}?_exportDlg\.busy\) return/],
+      ['fitView', /function fitView\([\s\S]{0,200}?_exportDlg\.busy\) return/],
+    ];
+    for (const [name, re] of guards) {
+      ok(`${name} 在导出期间让开`, re.test(html), re.test(html) ? '在 ✓' : '没有 ✗');
+    }
+    /* 每跑一次搜索都推进序号（过期的跨包结果一律作废） */
+    const okSeq = /const _seqNow = \+\+_xgSeq;/.test(html) &&
+      !/\+\+_xgSeq, _shown/.test(html) && !/const _xseq = \+\+_xgSeq;/.test(html);
+    ok('搜索每次都推进 _xgSeq', okSeq, okSeq ? '在 ✓' : '还有路径没推进 ✗');
+  }
+
+  /* ================================================================ */
+  console.log('\n===== ⑧ 载入抛错时当前涂色也保得住 =====');
+  {
+    const { ex } = await bootOnce({ pack });
+    const pid = paintablePid(ex);
+    if (pid > 0) {
+      ex.setBrushLabel('KEEP2');
+      ex.paintPidsAsOne([pid], [7, 7, 7]);
+      ex.recomputePainted();
+    }
+    const before = ex.state.changed.size;
+    /* 同底图、但 project 里塞一个会抛的字段：applyProject 内部对 entries 做解构 */
+    const bad = { get titles() { throw new Error('坏存档'); }, labels: {} };
+    ex.loadStoreRec({
+      id: 'sm_bad', name: '坏的', mapKey: '', project: bad,
+    });
+    const after = ex.state.changed.size;
+    ok('applyProject 抛错 → 涂色照旧', after === before, `${before} → ${after}`);
+    const pd = ex.renderer.paintData;
+    ok('那一格颜色还在', !!pd && pd[pid * 4 + 3] > 0, pd ? `alpha=${pd[pid * 4 + 3]}` : '无');
+  }
+
+  /* ================================================================ */
+  console.log('\n===== ⑨ 覆盖按钮同步底图信息 =====');
+  {
+    const html = fs.readFileSync(LOADER, 'utf8');
+    ok('覆盖时重算 mapKey', /rec\.mapKey = nextKey/.test(html),
+       /rec\.mapKey = nextKey/.test(html) ? '在 ✓' : '没有（旧底图键留住，载入会被误拦）✗');
+    ok('覆盖时也置 _exported', /rec\.build = appBuild\(\)[\s\S]{0,120}_exported = true/.test(html),
+       '在 ✓');
+    /* 保存后继续动笔要恢复"未保存"提醒 */
+    ok('markPaint 清掉 _exported',
+       /function markPaint\(\)[\s\S]{0,400}_exported = false/.test(html),
+       /function markPaint\(\)[\s\S]{0,400}_exported = false/.test(html) ? '在 ✓' : '没有（保存一次就不再提醒）✗');
+  }
+
+  /* ================================================================ */
+  console.log('\n===== ⑩ 其余口径 =====');
+  {
+    const html = fs.readFileSync(LOADER, 'utf8');
+    /* 运用剧本涂色：仅上色时标记走画笔名 */
+    ok('运用剧本涂色遵守仅上色', /const brushNm = String\(state\.brushLabel/.test(html)
+       && /colorOnly \? brushNm/.test(html), '在 ✓');
+    /* ?motion=1 连标签节流一起关掉 */
+    ok('MOTION_SCALE>=1 时整个运动收敛早退', /if \(MOTION_SCALE >= 1\) return;/.test(html),
+       /if \(MOTION_SCALE >= 1\) return;/.test(html) ? '在 ✓' : '没有（只关了一半）✗');
+    ok('?motion=0 当作关闭', /v <= 0 \? 1 :/.test(html), '在 ✓');
+    /* 手机双指平移也降分辨率 */
+    const mob = fs.existsSync(MOBILE) ? fs.readFileSync(MOBILE, 'utf8') : '';
+    if (mob) {
+      const at = mob.indexOf('双指只平移不缩放时也要走运动收敛');
+      ok('手机双指平移调 noteViewMotion', at >= 0, at >= 0 ? '在 ✓' : '没有 ✗');
+    }
+    /* 旗帜触摸分支在框选期间让开 */
+    ok('旗帜触摸分支有框选闸', /state\.tool !== 'flag'[\s\S]{0,400}_exportDlg\.picking/.test(html),
+       '在 ✓');
+  }
+
   console.log('\n==========================================================');
   console.log(`通过 ${oks.length} 条，失败 ${fails.length} 条`);
   if (fails.length) {
