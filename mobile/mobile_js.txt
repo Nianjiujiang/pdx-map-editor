@@ -844,6 +844,9 @@ function bindMobile() {
       zoomBy(ratio, two.mx, two.my);
     }
     /* 不回写 two.d/mx/my：它们是起始值，回写就退化成增量 */
+    /* 双指只平移不缩放时也要走运动收敛：这条手势的主场景就是拖大地图，
+     * 缩小那条由下面的 zoomBy 自己调，纯平移则只能在这里补 */
+    noteViewMotion();
     invalidate();
     e.preventDefault();
   }, { passive: false });
