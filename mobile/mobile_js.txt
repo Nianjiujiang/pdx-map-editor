@@ -910,6 +910,10 @@ function bindMobile() {
       state.cam.cx -= (t.clientX - viewPan.x) / sc;
       state.cam.cy -= (t.clientY - viewPan.y) / sc;
       viewPan.x = t.clientX; viewPan.y = t.clientY;
+      /* 与桌面拖动同一条路：拖动期间降渲染分辨率，手停 250ms 恢复。
+       * 桌面走 mousemove → noteViewMotion；手机上不存在该事件，
+       * 漏了这句则手机（最需要它的地方）永远是全分辨率重绘 */
+      noteViewMotion();
       invalidate();
       e.preventDefault();
       return;

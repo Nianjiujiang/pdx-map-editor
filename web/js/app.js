@@ -840,13 +840,17 @@ function titleIndicesByPrefix(prefix) {
  * 采用整开关而非逐条删除：二十余条文案保留，需要时改一个 false 即可恢复或改词。
  *
  * 异常不静默：控制台保留一行输出，界面保持干净，排查问题时仍可从控制台取得原因。
+ *
+ * `force` 只给「用户主动发起、且结果只在这里出现」的操作使用（保存 / 覆盖 / 载入
+ * 地图仓库、导入涂色方案）：这几步要么改了浏览器里的数据，要么关了弹窗，
+ * 界面上没有第二处能反映结果，静默等于「按了没反应」。
  */
 const TOAST_OFF = true;
 
 let toastTimer = 0;
-function toast(msg, isErr = false) {
+function toast(msg, isErr = false, force = false) {
   if (isErr) console.warn('[提示] ' + msg);
-  if (TOAST_OFF) return;                      // 开关关着 → 什么都不显示
+  if (TOAST_OFF && !force) return;            // 开关关着 → 什么都不显示
   const el = $('toast');
   el.textContent = msg;
   el.className = 'toast' + (isErr ? ' err' : '');
@@ -2793,33 +2797,13 @@ function paintTargetsAt(pid) {
   return one.length ? one : null;
 }
 
-/** 涂色时这一格默认该用的势力名（空 = 落占位符）。
- *
- *  只有停在剧本层、且没开粒度时，落笔单位才是势力本身：
- *  · 剧本层：取这一格的势力名；无主地 / 伪头衔 → 空
- *  · 开粒度：落笔单位是地块，不是势力 → 空
- *  · 没有剧本（地块模式）→ 空
- */
-function paintUnitName(pid) {
-  const t = titleAt(pid, editTier());
-  if (t == null || t === NO_TITLE) return '';
-  const tier = state.titles.tiers ? state.titles.tiers[t] : -1;
-  const nEra = eraTierCount();
-  if (!(nEra > 0 && tier >= 0 && tier < nEra)) return '';
-  const real = (state.meta && state.meta.numRealTitles) || 0;
-  if (real > 0 && t >= real) return '';
-  if (isWastelandTid(t)) return '';
-  const nm = (state.titleName && state.titleName.get(t))
-    || (state.titles.names && state.titles.names[t]) || '';
-  return nameIsMeaningful(nm) ? String(nm).trim() : '';
-}
-
 /**
  * 按地块涂（或擦），一次写入，不经过头衔。
  *
  * 手绘层的实际数据是「每格自己的颜色 / 标记 / 归属」（见 `provInfoAt` 注释），落笔单位为地块：写 `paintData` + `provLabel` + `provTitle` 三项。
  *
- * 标记取法（见 `paintUnitName`）：画笔中写了自定义标记则使用；否则取落笔格所属势力的名字；无势力名（未开剧本 / 开了粒度 / 无主地）则落占位符。
+ * 标记取法：「上色+标记」用画笔里写的标记；「仅上色」保留已有标记，
+ * 只给从未标记过的格子补画笔名（画笔框为空则落占位符）。
  *
  * @param {number[]} pids
  * @param {number[]|null} rgb 传入即涂该色；null = 擦除
@@ -2828,9 +2812,9 @@ function paintPids(pids, rgb) {
   const n = state.meta ? state.meta.numProvinces : 0;
   const custom = rgb ? String(state.brushLabel || '').trim() : '';
   const fine = TIER_COUNT - 1;
-  /* 「仅上色」：标记取目标地块的势力名（没有势力名就落占位符空）
-   * 「上色+标记」不动，仍用画笔里写的标记
-   * 擦除两边都不受影响 （擦掉色却留个标记，地图上会飘着没主的名字）*/
+  /* 「仅上色」：已有标记保持不动（含明确留空的占位符），没有标记的格子补画笔名。
+   * 「上色+标记」仍用画笔里写的标记。
+   * 擦除两边都不受影响（擦掉色却留个标记，地图上会飘着没主的名字）。 */
   const colorOnly = !!(rgb && state.set && state.set.paintLimit === 'color');
   /* 标记框留空 ≠ 不写标记位：空也落一个占位符（不显示）。 由此「明确无名字」与「从未标记」在数据上可区分（见 LABEL_BLANK）。
  */
@@ -2845,7 +2829,10 @@ function paintPids(pids, rgb) {
     if (!(q > 0) || q >= n) continue;
     if (rgb) {
       renderer.setPaint(q, rgb[0] | 0, rgb[1] | 0, rgb[2] | 0, 255);
-      const qlid = colorOnly ? lidFor(paintUnitName(q)) : lidFor(custom);
+      /* 「仅上色」下这一格已有标记（>= 0，含占位符）就不动它；
+       * 只有从未标记过的格子才补画笔名 */
+      const cur = state.provLabel ? (state.provLabel[q] | 0) : -1;
+      const qlid = (colorOnly && cur >= 0) ? cur : lidFor(custom);
       renderer.setPaintLabel(q, qlid >= 0 ? qlid : 0);
       if (state.provLabel) state.provLabel[q] = qlid;
       // 「哪一笔涂的」记成这一格自己的最细层节点 （账本 / 撤销要用，见 recomputePainted）
@@ -7427,13 +7414,13 @@ function mapStoreRec(name) {
 async function saveMapToStore(name) {
   const rec = mapStoreRec(name);
   const count = Object.keys((rec.project && rec.project.titles) || {}).length;
-  if (!count) { toast('当前没有涂色内容，无法保存。', true); return null; }
+  if (!count) { toast('当前没有涂色内容，无法保存。', true, true); return null; }
   try {
     await putMap(rec);
     const back = await getMap(rec.id);
     if (!back) throw new Error('写进去了但读不回来');
   } catch (e) {
-    toast('保存失败：' + (e && e.message || e), true);
+    toast('保存失败：' + (e && e.message || e), true, true);
     return null;
   }
   state._exported = true;
@@ -7441,7 +7428,7 @@ async function saveMapToStore(name) {
   const mode = await packStoreMode().catch(() => 'idb');
   toast(mode === 'memory'
     ? '已存入：「' + rec.name + '」。⚠ 这台浏览器无法长期保存，刷新后会丢失'
-    : '已存入地图仓库：「' + rec.name + '」');
+    : '已存入地图仓库：「' + rec.name + '」', false, true);
   return rec;
 }
 
@@ -7523,10 +7510,10 @@ async function renderSaveMapList() {
           rec.project = projectData();
           rec.updated = Date.now();
           await putMap(rec);
-          toast('已覆盖「' + (rec.name || '未命名') + '」');
+          toast('已覆盖「' + (rec.name || '未命名') + '」', false, true);
           renderSaveMapList();
         } catch (err) {
-          toast('覆盖失败：' + (err && err.message || err), true);
+          toast('覆盖失败：' + (err && err.message || err), true, true);
         }
       };
       row.appendChild(ov);
@@ -7580,13 +7567,13 @@ function loadStoreRec(rec) {
     renderHoverCard(state.hover.pid);
     if (got) {
       state._exported = true;
-      toast('已载入「' + (rec.name || '未命名') + '」：' + got + ' 处涂色');
+      toast('已载入「' + (rec.name || '未命名') + '」：' + got + ' 处涂色', false, true);
       LOG.event('载入存档', (rec.name || '') + ' · ' + got + ' 处');
     } else {
-      toast('这份存档在「' + ((state.meta && state.meta.label) || '') + '」上没有能识别的涂色。', true);
+      toast('这份存档在「' + ((state.meta && state.meta.label) || '') + '」上没有能识别的涂色。', true, true);
     }
   } catch (e) {
-    toast('载入失败：' + (e && e.message || e), true);
+    toast('载入失败：' + (e && e.message || e), true, true);
   }
 }
 
@@ -7594,7 +7581,7 @@ function loadStoreRec(rec) {
 async function saveMapFromDialog() {
   const inp = $('save-map-name');
   const nm = inp ? String(inp.value || '').trim() : '';
-  if (!nm) { toast('先起个名字。', true); return; }
+  if (!nm) { toast('先起个名字。', true, true); return; }
   const box = $('save-map');
   if (box) box.hidden = true;
   await saveMapToStore(nm);
@@ -7604,7 +7591,7 @@ async function saveMapFromDialog() {
 function downloadProjectJSON(name, project) {
   const data = project || projectData();
   const count = Object.keys((data && data.titles) || {}).length;
-  if (!count) { toast('这份存档没有涂色内容，无需导出。', true); return; }
+  if (!count) { toast('这份存档没有涂色内容，无需导出。', true, true); return; }
   download(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }),
     (GAME && GAME.filePrefix ? GAME.filePrefix + '_' : '') + String(name || '涂色方案') + '.json');
   LOG.event('导出涂色方案', String(name || '') + ' · ' + count + ' 处');
@@ -7614,7 +7601,7 @@ function downloadProjectJSON(name, project) {
 async function shareProjectFile(name, project) {
   const data = project || projectData();
   if (!Object.keys((data && data.titles) || {}).length) {
-    toast('这份存档没有涂色内容，无需分享。', true);
+    toast('这份存档没有涂色内容，无需分享。', true, true);
     return;
   }
   const fname = (GAME && GAME.filePrefix ? GAME.filePrefix + '_' : '')
@@ -7632,7 +7619,7 @@ async function shareProjectFile(name, project) {
     /* 其他错误退回下载 */
   }
   download(blob, fname);
-  toast('这台浏览器不支持直接上传，已改为下载文件，可直接发送给他人。');
+  toast('这台浏览器不支持直接上传，已改为下载文件，可直接发送给他人。', false, true);
 }
 
 /** 选图页的仓库列表（打开面板或数据变更后重绘） */
@@ -7650,7 +7637,7 @@ async function renderStoreList() {
    * 读取失败不得静默处理成“空仓库”（import 遗漏时 listMaps 为 undefined，
    * catch 一吞界面即显示空仓库，真实原因被掩盖）有错必须显式提示
    */
-  if (storeErr) { toast('仓库读取失败：' + storeErr, true); return; }
+  if (storeErr) { toast('仓库读取失败：' + storeErr, true, true); return; }
   for (const rec of all) {
     /*
      * 卡片样式与地图区一致：使用 `.map-card` 那套（相同的悬停浮起 / 金色名字 / 右下角动作），
@@ -7728,7 +7715,7 @@ async function storeRename(rec) {
   const nm = prompt('新的名字：', rec.name || '');
   if (nm == null) return;
   const clean = String(nm).trim();
-  if (!clean) { toast('名字不能是空的。', true); return; }
+  if (!clean) { toast('名字不能是空的。', true, true); return; }
   rec.name = clean;
   rec.updated = Date.now();
   await putMap(rec);
@@ -7765,13 +7752,13 @@ async function storeImportFile(file) {
       rec.base = data.base || '';
       await putMap(rec);
     } else {
-      toast('这份文件不是涂色方案 / 仓库存档。', true);
+      toast('这份文件不是涂色方案 / 仓库存档。', true, true);
       return;
     }
     await renderStoreList();
-    toast('已导入地图仓库。');
+    toast('已导入地图仓库。', false, true);
   } catch (e) {
-    toast('导入失败：' + (e && e.message ? e.message : e), true);
+    toast('导入失败：' + (e && e.message ? e.message : e), true, true);
   }
 }
 
@@ -7884,13 +7871,13 @@ function importJSON(file) {
   const applyText = (text) => {
     try {
       const n = applyProject(JSON.parse(text));
-      if (!n) return toast(`这份文件里没有能识别的${GAME.entity}。`, true);
+      if (!n) return toast(`这份文件里没有能识别的${GAME.entity}。`, true, true);
       scheduleSave();
       LOG.event('导入涂色', `${n} 处`);
-      toast(`导入 ${n} ${GAME.entity}的涂色。`);
+      toast(`导入 ${n} ${GAME.entity}的涂色。`, false, true);
       renderHoverCard(state.hover.pid);
     } catch (e) {
-      toast('导入失败' + e.message, true);
+      toast('导入失败' + e.message, true, true);
     }
     recomputePainted();      // 手绘层变更：重算账本
   };
@@ -13341,6 +13328,10 @@ function pickMap(maps) {
            （见 forgetMapPaint 的说明） */
         forgetMapPaint('pack:' + id);
         current = current.filter((x) => x.pack !== id);
+        /* 同 afterImport：删掉的包也要从跨包搜索的清单里退出去，
+         * 否则搜索会去读一个已经不存在的包 */
+        const ai = AVAILABLE_MAPS.findIndex((m) => m.pack === id);
+        if (ai >= 0) AVAILABLE_MAPS.splice(ai, 1);
         render();
         setPackMsg('', `成功删除地图：${label}`);
       } catch (e) {
@@ -13362,6 +13353,10 @@ function pickMap(maps) {
       const e = packEntry(rec, n);
       const i = current.findIndex((x) => x.pack === e.pack);
       if (i >= 0) current[i] = e; else current.push(e);
+      /* 跨地图包搜索借的是 AVAILABLE_MAPS（boot 时取一次）；本页导入的包
+       * 只进了选图列表，不同步过去的话，勾了「搜索其他地图包」也查不到它，
+       * 刷新一次才正常 */
+      if (!AVAILABLE_MAPS.some((m) => m.pack === e.pack)) AVAILABLE_MAPS.push(e);
       render(e.key);
     };
 
@@ -15270,13 +15265,13 @@ async function boot() {
             blocksDirty = true;
             labelDirty = true;
             state._exported = true;      // 仓库里还有一份，关页面不用再提醒
-            toast('已载入仓库存档「' + (pend.name || '') + '」：' + n + ' 处涂色。');
+            toast('已载入仓库存档「' + (pend.name || '') + '」：' + n + ' 处涂色。', false, true);
             LOG.event('仓库载入', (pend.name || '') + ' · ' + n + ' 处');
           } else {
-            toast('这份存档在「' + ((state.meta && state.meta.label) || '') + '」上没有能识别的涂色。', true);
+            toast('这份存档在「' + ((state.meta && state.meta.label) || '') + '」上没有能识别的涂色。', true, true);
           }
         }
-      } catch (e) { toast('仓库存档应用失败：' + (e && e.message ? e.message : e), true); }
+      } catch (e) { toast('仓库存档应用失败：' + (e && e.message ? e.message : e), true, true); }
     }
     /* 地名排版开局算一遍：与缩放无关，算一次即定
      * 切块（每段 12ms）→ 不占「就绪」那一刻，也不卡第一帧 */
@@ -15905,7 +15900,7 @@ function flagFileInput() {
 /** 把挑中的那张图读成能直接 drawImage 的东西
  * 不能只靠 `createImageBitmap`：
  * · iOS Safari 15 及更早版本没有这个函数 → 一点就「图片读取失败」，
- * 而全项目的 toast 是关着的（`TOAST_OFF`）→ 表现为什么都没发生
+ * 而这类失败只走 console（toast 默认关着，见 TOAST_OFF）→ 表现为什么都没发生
  * · iPhone 拍的 HEIC，个别浏览器也不给 `createImageBitmap`
  * → 先走 `createImageBitmap`（桌面 / 新手机，快、还能顺带转正方向），
  * 不行再退回 `<img>` + `URL.createObjectURL`（早期 iOS 也认这条路）
