@@ -37,6 +37,7 @@
  */
 
 import { RealmMaskSource, layoutMapName, mapNameParams } from './maplabels.js';
+import { fitCanvasDpr } from './render-scale.js';
 
 /* **P社式排版**
  *   原理见 `桌面/P社国名地图排版原理与实现.md`：在版图里找基线，逐字贴着曲线摆。
@@ -884,9 +885,11 @@ export class LabelLayer {
   }
 
   resize() {
-    this.dpr = Math.min(window.devicePixelRatio || 1, 2);
     this.cssW = Math.max(1, this.canvas.clientWidth || 1);
     this.cssH = Math.max(1, this.canvas.clientHeight || 1);
+    /* 跟地图画布共用同一套像素上限：地图已被降到 2.6M 像素时，
+     * 标签层不能还按原始 devicePixelRatio 铺一张几倍大的画布。 */
+    this.dpr = fitCanvasDpr(this.cssW, this.cssH, window.devicePixelRatio || 1);
     const w = Math.max(1, Math.floor(this.cssW * this.dpr));
     const h = Math.max(1, Math.floor(this.cssH * this.dpr));
     if (this.canvas.width !== w || this.canvas.height !== h) {

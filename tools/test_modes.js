@@ -4924,12 +4924,15 @@ const factory = new Function(
        *   画布到三千多万像素（手机才 260 万 ✗ 差十几倍 ✓）
        *   现在按总量封顶，超了自动降 dpr，并顺手关掉那 4 点超采样 ✓
        *   普通 1080p（≈200 万）在限额内 → 一点不受影响 ✓ */
+      const _rs = fs.readFileSync('web/js/render-scale.js', 'utf8');
+      const _lb = fs.readFileSync('web/js/labels.js', 'utf8');
       ok('画布总像素封顶（超了自动降 dpr + 关 4 点超采样 ✓）',
-         /const MAX_CANVAS_PX = 2\.6e6/.test(_gl)
-         && /if \(px > MAX_CANVAS_PX\)/.test(_gl)
-         && /this\.lowRes = true/.test(_gl)
-         && /this\.noAA \|\| this\.lowRes/.test(_gl),
-         (fs.readFileSync('web/js/gl.js', 'utf8').match(/MAX_CANVAS_PX = ([\d.e]+)/) || [])[1] || '?');
+         /MAX_CANVAS_PX = 2\.6e6/.test(_rs)
+         && /fitCanvasDpr\(cssW, cssH, rawDpr\)/.test(_gl)
+         && /this\.lowRes = dpr !== rawDpr/.test(_gl)
+         && /this\.noAA \|\| this\.lowRes/.test(_gl)
+         && /fitCanvasDpr\(this\.cssW, this\.cssH/.test(_lb),
+         (_rs.match(/MAX_CANVAS_PX = ([\d.e]+)/) || [])[1] || '?');
     }
     /* **顶栏布局**（用户定的 ✓）：
      *   教程 + 署名在**左侧工具栏右边**；**「文件」收尾在最右**（导入 / 导出都在它菜单里 ✓）

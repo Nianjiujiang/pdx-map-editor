@@ -26,18 +26,7 @@
  *   * 手绘层盖在头衔色之上 —— 涂的是地图上的位置，与当前层级无关。
  */
 
-/**
- * 画布像素总数上限（自动降 dpr 用）。
- *
- * 边界逐像素计算，一帧开销与画布像素数成正比，因此给总像素封顶：
- * 超限就降低 dpr（见 resize()），画面略糊，但省下十几倍时间。
- *
- * 2.6e6 的取值依据：手机（390×844、dpr 2）约 260 万像素，
- * 即以手机上流畅的量级为标准。
- * 1080p 屏（1920×1080×1 ≈ 200 万）在限额内，不受影响。
- * 会被降的是 4K 屏，以及 Windows 缩放 125%/150% 的高 dpr 场合。
- */
-const MAX_CANVAS_PX = 2.6e6;
+import { MAX_CANVAS_PX, fitCanvasDpr } from './render-scale.js';
 
 // ---- 渲染器初始化失败的分类 / 现场收集（必须排在 FRAG 之前）
 //    测试把从片元着色器开头到 compile 之间的内容当作着色器源码扫描保留字：
@@ -3079,25 +3068,15 @@ void main() {
     if (this.fixedSize) return;   // 整图导出期间由调用方自己定尺寸
     const cssW = Math.max(1, this.canvas.clientWidth);
     const cssH = Math.max(1, this.canvas.clientHeight);
-    let dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const rawDpr = Math.min(window.devicePixelRatio || 1, 2);
     /* 画布像素总数封顶（"电脑版非常卡"的主因）
      *
      * 边界那几趟逐像素计算，一帧开销 ∝ 画布像素数；
-     * dpr 上限写死 2 时：
-     *   · 4K 屏（3840×2160）dpr 2 → 3840×2160×4 ≈ 3300 万像素
-     *   · Windows 缩放 125% / 150% 时 dpr 已到 1.25 / 1.5，同样爆
-     *   · 手机（390×844）dpr 2 → 仅 260 万
-     * 相差十几倍，即"手机不卡、电脑卡"的来源。
-     *
-     * 总量封顶：超了把 dpr 降下来（画面略糊，换来十几倍速度）。
-     * 下限 0.75，再低就糊得看不清。1080p（约 200 万像素）稳在限额内，不受影响。
+     * dpr 上限写死 2 时，4K 屏 / Windows 125%~150% 缩放的画布可到三千多万像素
+     * （手机才 260 万，相差十几倍）。统一由 render-scale.js 按总像素封顶。
      */
-    const px = cssW * cssH * dpr * dpr;
-    this.lowRes = false;
-    if (px > MAX_CANVAS_PX) {
-      dpr = Math.max(0.75, Math.sqrt(MAX_CANVAS_PX / (cssW * cssH)));
-      this.lowRes = true;                 // 记住降过采样，见 render() 里的抗锯齿开关
-    }
+    let dpr = fitCanvasDpr(cssW, cssH, rawDpr);
+    this.lowRes = dpr !== rawDpr;         // 记住降过采样，见 render() 里的抗锯齿开关
     /* 拖动期间再打折 —— 见构造函数里 motionScale 一段。
      *   折扣写在总量封顶之后，否则大屏上两次削减叠加，拖一次就糊成马赛克。
      *   下限 0.5 同理：再低看不清国界。
