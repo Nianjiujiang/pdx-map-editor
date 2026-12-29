@@ -182,7 +182,7 @@ function ok(name, cond, extra = '') {
   // 不再要求产物真嵌了它们 ✓（产物那一份到底嵌没嵌，由 check_standalone 按形态验 ✓）
   {
     const fs2 = require('fs');
-    const app = fs2.readFileSync('web/js/app.js', 'utf8');
+    const app = fs2.readFileSync('web/js/config.js', 'utf8');
     const bs = fs2.readFileSync('build_standalone.py', 'utf8');
     const choiceKeys = [...app.matchAll(/\{ key: '([a-z0-9]+)',\s*emb: '([a-z0-9]+)'/g)].map((m) => m[2]);
     const tableKeys = [...bs.matchAll(/\(\"([a-z0-9]+)\", \"pdx-/g)].map((m) => m[1]);
@@ -1230,7 +1230,7 @@ const factory = new Function(
      *     一个都不许动 ✓（动了老存档、老包、缓存目录全接不上 ✓）
      *     `brand: 'VIC'` + `brandSmall: '3'` 是招牌，也不动 ✓ */
     {
-      const _a = fs.readFileSync(path.join(ROOT, 'web', 'js', 'app.js'), 'utf8');
+      const _a = fs.readFileSync(path.join(ROOT, 'web', 'js', 'config.js'), 'utf8');
       /* ⚠ **别拿 `indexOf('saveKey')` 当"这个对象到哪儿结束"的锚点** ✗✗ ——
        *   我第一版就这么写的 ✓ 结果那段注释里**我自己提了一句 `saveKey`** ✗
        *   → 切出来的片段是空的 → 断言报"(没找到)" → **假红** ✓
@@ -1315,8 +1315,9 @@ const factory = new Function(
     const _fineT = st.meta.tiers.length - 1;   // LAST_TIER 这时还没定义（TDZ）✗
     // 工具按钮是 JS 按 TOOLS 生成的（不在 index.html 里）→ 工具表查源码、弹窗查页面 ✓
     const appSrc = require('fs').readFileSync('web/js/app.js', 'utf8');
+    const cfgSrc = require('fs').readFileSync('web/js/config.js', 'utf8');
     ok('改名工具在工具表里、弹窗控件也在',
-       /id: 'rename'/.test(appSrc) && /id="rename-input"/.test(HTML)
+       /id: 'rename'/.test(cfgSrc) && /id="rename-input"/.test(HTML)
        && /id="rename-ok"/.test(HTML) && /id="rename-cancel"/.test(HTML),
        'onclick=' + (typeof ex.renameAt === 'function'));
 
@@ -1325,11 +1326,11 @@ const factory = new Function(
     //   · 涂抹（E）—— 按住拖刷一片（原来的「涂色」✓）
     //   · 橡皮（R）—— 擦回原样（原来的「还原」✓）
     ok('工具表里有 填色 / 涂抹 / 橡皮（顺序：吸管 → 填色 → 涂抹 → 橡皮 ✓）',
-       /id: 'fill', label: '填色'/.test(appSrc)
-       && /id: 'paint', label: '涂抹'/.test(appSrc)
-       && /id: 'erase', label: '橡皮'/.test(appSrc)
-       && appSrc.indexOf("id: 'fill'") < appSrc.indexOf("id: 'paint'"),
-       '填色在前=' + (appSrc.indexOf("id: 'fill'") < appSrc.indexOf("id: 'paint'")));
+       /id: 'fill', label: '填色'/.test(cfgSrc)
+       && /id: 'paint', label: '涂抹'/.test(cfgSrc)
+       && /id: 'erase', label: '橡皮'/.test(cfgSrc)
+       && cfgSrc.indexOf("id: 'fill'") < cfgSrc.indexOf("id: 'paint'"),
+       '填色在前=' + (cfgSrc.indexOf("id: 'fill'") < cfgSrc.indexOf("id: 'paint'")));
     ok('「填色」不参与按住拖动连发（只有涂抹 / 橡皮置 painting ✓）',
        /painting = \(state\.tool === 'paint' \|\| state\.tool === 'erase'\)/.test(appSrc)
        && /state\.tool === 'paint' \|\| state\.tool === 'fill'/.test(appSrc),
@@ -1404,7 +1405,8 @@ const factory = new Function(
       /* 🔴 2026-10-17 用户："设置里的地名最高上限改为1" ✓
        *   默认值从 12 改成 1（老存档的旧默认 12 会迁一次，见 app.js 的 placeCapV1 ✓） */
       ok('地名上限默认 = 1（2026-10-17 用户定的 ✓）',
-         /labelPlaceMax: 1,/.test(appSrc) && ex.labelPlaceMaxValue() === 1,
+         /labelPlaceMax: 1,/.test(fs.readFileSync(path.join(ROOT, 'web', 'js', 'config.js'), 'utf8'))
+         && ex.labelPlaceMaxValue() === 1,
          `labelPlaceMaxValue=${ex.labelPlaceMaxValue()}`);
       ok('地名上限按 **tid** 分组截断（不是全局取前 N ✗）',
          /const per = new Map\(\)/.test(appSrc)
@@ -1433,7 +1435,7 @@ const factory = new Function(
      *   ② **默认宽度一律 1.0**（原来 pw/waterW/wasteW 是 1.5 ✗）
      *   ⚠ 浓度（pa/ra/ca）**不动** ✗ 用户说的是"宽度都是 1.0" ✓ */
     {
-      const a = fs.readFileSync(path.join(ROOT, "web", "js", "app.js"), "utf8");
+      const a = fs.readFileSync(path.join(ROOT, "web", "js", "config.js"), "utf8");
       const h = fs.readFileSync(path.join(ROOT, "web", "index.html"), "utf8");
       const _tables = (a.match(/const [A-Z_]+_STEPS = \[[^\]]*\]/g) || []);
       const _wTables = _tables.filter((s) => !/CONC_STEPS/.test(s));
@@ -1504,14 +1506,17 @@ const factory = new Function(
            '两个都没勾 ✓');
       }
     }
-    ok('宽度 / 浓度档位表都在 app 里（宽度每张都含 0.5 ✓ 浓度含 0 ✓）',
-         (appSrc.match(/const [A-Z_]+_STEPS = \[[^\]]*\]/g) || [])
+    {
+      const _cfg = fs.readFileSync(path.join(ROOT, "web", "js", "config.js"), "utf8");
+      ok('宽度 / 浓度档位表都在 config 里（宽度每张都含 0.5 ✓ 浓度含 0 ✓）',
+         (_cfg.match(/const [A-Z_]+_STEPS = \[[^\]]*\]/g) || [])
            .filter((s) => !/CONC_STEPS/.test(s)).length >= 2
-         && (appSrc.match(/const [A-Z_]+_STEPS = \[[^\]]*\]/g) || [])
+         && (_cfg.match(/const [A-Z_]+_STEPS = \[[^\]]*\]/g) || [])
            .filter((s) => !/CONC_STEPS/.test(s)).every((s) => /\[0\.5,/.test(s))
-         && /const CONC_STEPS = \[0, 25, 50, 75, 100\]/.test(appSrc)
+         && /const CONC_STEPS = \[0, 25, 50, 75, 100\]/.test(_cfg)
          /* ⚠ 同样**不点名**具体表名 ✗ —— 名字换过（BG_STEPS 那张没了 ✓）
             这条只管"宽度表从 0.5 起、浓度表含 0" ✓（见上面那段说明 ✓）*/);
+    }
       // **边界那九条全是滑条** ✓（用户定的）—— 档位靠 min/max/step 锁住 ✓ 不用下拉 ✓
       //   线宽：0.5~3 步长 0.5 ✓（六档）  浓度：0~100 步长 25 ✓（五档，含 0% = 不画 ✓）
       /* ✅ **2026-10-21 起控件换成步进器 / 分段条** ✗：`set-xxx` 不再是 `<input type=range>`
@@ -1846,17 +1851,18 @@ const factory = new Function(
        *   原文盯的是"水域那对在、**荒地那对已退役**"✗ ——
        *     荒地那对 2026-10-15 退役过 ✓ 这一轮**又请回来了** ✓（用的还是原来的 id ✓）
        *   → 改成量：**水 + 荒地各一对，四条都在** ✓ 而且**各认自己的出厂值** ✓ */
+      const _cfgB = fs.readFileSync(path.join(ROOT, 'web', 'js', 'config.js'), 'utf8');
       ok('设置页有「水域 / 荒地」各一对边界滑条（宽 + 不透明度 ✓）',
          ['set-water-w', 'set-water-a', 'set-waste-w', 'set-waste-a']
            .every((id) => HTML.includes('id="' + id + '"'))
          && !HTML.includes('set-water-on') && !HTML.includes('set-waste-on')
-         && /waterW: 1, waterA: 25/.test(appSrc)
+         && /waterW: 1, waterA: 25/.test(_cfgB)
          /* 🔴 **荒地的出厂值 2026-10-17 改成了 100%（实心）** ✗
           *   用户原话："荒地边界默认100%"✓
           *   ⚠ **它跟水域那条不再是一个值** ✗（水域 25% = 很淡的辅助线 ✓）
           *     所以这两条**必须各写各的** ✓ 别图省事合成一条 ✗ */
-         && /wasteW: 1, wasteA: 100/.test(appSrc)
-         && !/wasteW: 1, wasteA: 25/.test(appSrc)
+         && /wasteW: 1, wasteA: 100/.test(_cfgB)
+         && !/wasteW: 1, wasteA: 25/.test(_cfgB)
          /* ⚠ 别写成 !/waterOn|wasteOn/ ✗ —— 注释里引用着色器判据时会出现 wasteOnly，
           *   而它正好以 wasteOn 开头 → **误伤** ✓（踩过一次 ✓）
           *   这里要查的是"有没有这两个**字段**"，所以只认 waterOn: / waterOn= 那种写法 ✓ */
