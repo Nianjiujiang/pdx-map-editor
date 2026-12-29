@@ -887,8 +887,7 @@ export class LabelLayer {
   resize() {
     this.cssW = Math.max(1, this.canvas.clientWidth || 1);
     this.cssH = Math.max(1, this.canvas.clientHeight || 1);
-    /* 跟地图画布共用同一套像素上限：地图已被降到 2.6M 像素时，
-     * 标签层不能还按原始 devicePixelRatio 铺一张几倍大的画布。 */
+    /* 与地图画布共用同一套像素上限。 */
     this.dpr = fitCanvasDpr(this.cssW, this.cssH, window.devicePixelRatio || 1);
     const w = Math.max(1, Math.floor(this.cssW * this.dpr));
     const h = Math.max(1, Math.floor(this.cssH * this.dpr));

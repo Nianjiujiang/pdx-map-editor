@@ -1111,9 +1111,7 @@ async function buildWastePerimeterFromTiles(tm, tiles) {
 
 /** 开图时把周长表准备好（有像素图立刻算；分块图先给近似，后台再算精确）*/
 /**
- * 按需建荒地周长表。
- * 自动上色默认关闭，开图时不必扫整张省份图 / 后台拉一遍瓦片；
- * 等用户真正打开开关（refreshWasteAuto 走到这里）再建。
+ * 按需建荒地周长表；自动上色启用时再调用 setupWastePerimeter()。
  */
 function ensureWastePerimeter() {
   if (!state.wastePerim) setupWastePerimeter();
@@ -2838,8 +2836,7 @@ function updateHover(clientX, clientY) {
     const hl = hoverTargetTid(pid, state.hover.tids[viewTierFor(pid)]);
     // 海 / 山是背景板，不给选中，也不高亮
     applyHoverHighlight(pid, hl);
-    /* 悬停高亮只改着色器状态；标签层不看 hover（drawPoints 里 HOT 恒为 false），
-     * 不能在这里置 labelDirty —— 否则鼠标每换一格都要整层重画一遍地名。 */
+    /* 悬停高亮只改着色器状态。标签层不读 hover，不在这里置 labelDirty。 */
     updateCursor(hl, pid);
   }
   state.hover.inside = true;
@@ -9591,9 +9588,7 @@ function frameBody() {
     }
   }
 
-  /* 标签只跟「标签自己的输入」走：视口 / 层级 / 涂色 / 开关 / 字体变化都会置 labelDirty。
-   * 不能再用 `renderer.render() 这次画了没` 当闸 —— 悬停高亮也会让着色器重绘一帧，
-   * 可标签层完全不看 hover，跟着重画纯属浪费（实测每次换地块约 2.4ms）。 */
+  /* 标签只在 labelDirty 时重画；悬停等只重绘着色器的帧不重画标签。 */
   if (labelDirty) {
     // 两套地名各自独立：原有的（头衔/地区名）和玩家的（手绘色块名），
     // 谁开着画谁，两套都开就合并成一张名单一次画完
@@ -10155,11 +10150,8 @@ function refreshBorderField() {
 }
 
 /**
- * 把粗筛位图推迟到首帧之后算。
- * 它只用于加速边界射线（没有它画面也正确），开图时没必要为它多等
- * 50~160ms；先让地图上屏，再在空闲任务里补算并置脏重绘一帧。
- * 用 rAF 再套 setTimeout：确保排在 boot 末尾那次 requestAnimationFrame(frame)
- * 之后、且已经让浏览器完成一次绘制。
+ * 把粗筛位图推迟到首帧之后计算。
+ * 它只用于加速边界射线，没有它画面也正确。
  */
 function scheduleBorderField() {
   if (state._borderFieldScheduled) return;
@@ -10213,8 +10205,7 @@ function buildBorderDepth(opts) {
   const bw = (W + 7) >> 3;
   const bits = new Uint8Array(bw * H);
   let front = [];                       // 本轮要往外扩的格（只存"新点亮"的）
-  /* ① 标轮廓：内层循环把位运算全部摊开（不调闭包）——
-   *    每像素都要判两次，CK3 42M 像素时函数调用开销占大头。 */
+  /* ① 标轮廓：位运算内联，避免逐像素调用闭包。 */
   for (let y = 0; y < H; y++) {
     const row = y * W;
     const bRow = y * bw;
@@ -14632,9 +14623,7 @@ async function boot() {
      * 放在 `provPos` 那几行后、上传显卡前 —— 不依赖显卡、也不拖慢开图
      * （EU5 四万多个地块走一趟只需几毫秒） */
     state.waterKindArr = buildWaterKindMask();
-    /* 荒地索引（最细层归属 → 荒地名单）只需一次线性扫，开图时建；
-     * 周长表（扫整张省份图 / 后台拉瓦片）只给「自动上色」用，而它默认关闭
-     * —— 留到用户打开开关时按需建（ensureWastePerimeter），别在开图时白等。 */
+    /* 只建荒地索引；周长表留给自动上色启用时按需生成（ensureWastePerimeter）。 */
     buildWastePidIndex();
     state.wastePerim = null;
     state._wastePerimSeq = (state._wastePerimSeq || 0) + 1;
@@ -14832,8 +14821,7 @@ async function boot() {
     }
     _tick('建标签索引');
 
-    /* 粗筛位图只加速边界射线，推迟到首帧之后算（见 scheduleBorderField）：
-     * 它要扫整张省图（CK3 42M 像素约 160ms），放在这里只会拖慢开图。 */
+    /* 粗筛位图推迟到首帧之后计算（见 scheduleBorderField）。 */
     bootMark('⑤粗筛延后');
 
     setBoot('就绪', 100);
