@@ -86,11 +86,12 @@ function ok(name, cond, extra = '') {
 
 {
   const glSrc = fs.readFileSync(path.join(ROOT, 'web', 'js', 'gl.js'), 'utf8');
-  const fragStart = glSrc.indexOf('const FRAG');
-  const frag = glSrc.slice(fragStart, glSrc.indexOf('function compile'));
+  const shSrc = fs.readFileSync(path.join(ROOT, 'web', 'js', 'shader.js'), 'utf8');
+  const fragStart = shSrc.indexOf('const FRAG');
+  const frag = shSrc.slice(fragStart);
 
   const declared = [...frag.matchAll(/\buniform\s+\w+\s+(u[A-Z]\w*)/g)].map((m) => m[1]);
-  const vert = glSrc.slice(0, fragStart);
+  const vert = shSrc.slice(0, fragStart);
   const allShaders = vert + frag;
   const listM = /for \(const n of \[([\s\S]*?)\]\)/.exec(glSrc);
   const listed = listM ? [...listM[1].matchAll(/'(u[A-Z]\w*)'/g)].map((m) => m[1]) : [];
@@ -160,7 +161,7 @@ function ok(name, cond, extra = '') {
   ok('着色器没用保留字当变量名', hit.length === 0, hit.join(',') || '干净');
   // 着色器里先用后声明这种错，假 GL 编译不出来 —— 只能查源码顺序（真踩过 ✗）
   {
-    const gsrc = require('fs').readFileSync('web/js/gl.js', 'utf8');
+    const gsrc = fs.readFileSync('web/js/shader.js', 'utf8');
     const dRamp = gsrc.indexOf('float ramp = 0.5 * uMapPerPx;');
     /* ⚠ 找**多级边界混色**那个循环要用它的独有特征 ✗ ——
      *   不能拿 `for (int ex = 0; ex < 4; ex++)` 去 indexOf ✗：
@@ -296,7 +297,7 @@ function ok(name, cond, extra = '') {
   // 着色器 uniform 不许重名/重复声明（真撞过两次 ✗）
   // 这里**不用正则**：经过几层引号转义，正则很容易被写坏（踩过 ✗）。按行切就够。
   {
-    const gsrc = require('fs').readFileSync('web/js/gl.js', 'utf8');
+    const gsrc = fs.readFileSync('web/js/shader.js', 'utf8');
     const names = [];
     for (const line of gsrc.split('\n')) {
       const s = line.trim();
@@ -317,7 +318,7 @@ function ok(name, cond, extra = '') {
   //   两边都没颜色（海 / 无主地）→ 不划 ✓；颜色不同 → 划 ✓（国家之间靠它 ✓）
   //   颜色相同 → **一律比标记** ✓（JS 给每块地都写了标记：涂过的=你填的名、没涂的=它原版的国名 ✓）
   {
-    const g2 = require('fs').readFileSync('web/js/gl.js', 'utf8');
+    const g2 = fs.readFileSync('web/js/shader.js', 'utf8');
     /* **涂色边界看「颜色 + 标记」** ✓ 判据一个字没变，
      *   只是搬进了 `viewsDiffer(A, B)` —— 好让射线循环**起点那一侧只算一次** ✗
      *   （原来每步重算两边：约 10 次纹理采样 ✗ 现在是"起点算一次 + 每步只算对面" ✓ 省一半 ✓）*/
@@ -340,7 +341,7 @@ function ok(name, cond, extra = '') {
   //         另开一趟 dWaste 按**「填色边界」那套宽浓**画 ✓
   //         （只加新的不让旧的 = 同一条缝画两遍，粗的压细的 ✗）
   {
-    const g3 = require('fs').readFileSync('web/js/gl.js', 'utf8');
+    const g3 = fs.readFileSync('web/js/shader.js', 'utf8');
     const nWaste = (g3.match(/, true\)\);/g) || []).length;
     const nNorm = (g3.match(/, false\)\);/g) || []).length;
     /* 🔴🔴 **这一段 2026-10-16 整块按新口径重写** ✗✗（handover §3.4 第 9 步 ✓）
@@ -2712,7 +2713,7 @@ const factory = new Function(
   // 着色器：用在前、定义在后的函数必须有前置声明
   // （GLSL 编译只在浏览器里跑，自测看不到 —— 上一版就是这里漏了，浏览器直接报编译失败）
   {
-    const src3 = require('fs').readFileSync('web/js/gl.js', 'utf8');
+    const src3 = fs.readFileSync('web/js/shader.js', 'utf8');
     const a3 = src3.indexOf('precision');
     const b3 = src3.indexOf('`;', a3);
     const code3 = src3.slice(a3, b3 > 0 ? b3 : src3.length);
@@ -3157,7 +3158,7 @@ const factory = new Function(
          ex.renderer.paintOnly === true, 'paintOnly=' + ex.renderer.paintOnly);
     }
     st.tier = _svT4; st._layerSig = null; ex.syncLayerSwitches();
-    const g3 = require('fs').readFileSync('web/js/gl.js', 'utf8');
+    const g3 = fs.readFileSync('web/js/shader.js', 'utf8');
     /* 新口径（用户定的 ✓）：填色边界那条线 = **颜色 + 标记**，颜色取"显示出来的那个" ✓
      *   · 两边都没颜色（海 / 无主地）→ 不划 ✓
      *   · 一边有一边没有 / 颜色不同 → 划 ✓（**国家之间靠颜色这条** ✓）
@@ -4816,7 +4817,7 @@ const factory = new Function(
      *     · 判据 = **两侧都是水（荒地）** ✚ **编辑层头衔不同** ✓
      *       （缺后半句 = 一整片水域/荒地内部每格都画线 → 密密麻麻网格 ✓）*/
     {
-      const _g = fs.readFileSync('web/js/gl.js', 'utf8');
+      const _g = fs.readFileSync('web/js/shader.js', 'utf8');
       const dirs = (_g.match(/for \(int di = 0; di < 4; di\+\+\)/g) || []).length;
       const loops = (_g.match(/for \(int k = 1; k <= MAXR; k\+\+\)/g) || []).length;
       ok('边界射线只有一趟（4 方向 × MAXR 一个循环，所有通道共用采样）',
@@ -4841,13 +4842,13 @@ const factory = new Function(
        /* ⚠ 2026-10-19：取数从 `texelFetch(uKindTex…)` 换成了 `u8At(uKindTex…)` ✗
         *   —— 整数纹理退役、R8 归一化解码（见 gl.js 的 u8At ✓）
         *   这条钉的是**"读的是身份标、而且那格取的是编辑层"**，不是取数写法 ✓ */
-       /bool wasteIs\(ivec2 q\)[\s\S]{0,400}u8At\(uKindTex/.test(fs.readFileSync('web/js/gl.js', 'utf8'))
-       && /v\.tid = titleAt\(v\.pid, uEditTier\)/.test(fs.readFileSync('web/js/gl.js', 'utf8'))
-       && !/v\.waste = wasteAlphaOf\(titleAt\(pidAt\(ip\), uTier\)\)/.test(fs.readFileSync('web/js/gl.js', 'utf8')));
+       /bool wasteIs\(ivec2 q\)[\s\S]{0,400}u8At\(uKindTex/.test(fs.readFileSync('web/js/shader.js', 'utf8'))
+       && /v\.tid = titleAt\(v\.pid, uEditTier\)/.test(fs.readFileSync('web/js/shader.js', 'utf8'))
+       && !/v\.waste = wasteAlphaOf\(titleAt\(pidAt\(ip\), uTier\)\)/.test(fs.readFileSync('web/js/shader.js', 'utf8')));
     /* **GLSL 里的声明/定义不许重复** ✗（我脚本化改代码时插了两遍 → 编译失败 → 白屏 ✓ 踩过 ✓）
      *   JS 语法检查抓不到（都在模板字符串里 ✗）、桩也不真编译 GLSL ✗ 所以只能数出现次数 ✓ */
     {
-      const _g = fs.readFileSync('web/js/gl.js', 'utf8');
+      const _g = fs.readFileSync('web/js/shader.js', 'utf8');
       const _cnt = (pat) => (_g.match(new RegExp(pat, 'g')) || []).length;
       const _dupes = [];
       for (const pat of ['bool viewsDiffer\\(', 'CellView cellViewOf\\(']) {
@@ -4912,9 +4913,10 @@ const factory = new Function(
      *   shader 里**只许那三个全局常量**带 const，函数体里一个都不许有 ✗ */
     {
       const _gl = fs.readFileSync('web/js/gl.js', 'utf8');
-      const _s = _gl.indexOf('const FRAG =');       // 从 **它之后** 开始扫 ✓（它本身是 JS ✗）
-      const _e = _gl.indexOf('}`;', _s);
-      const _bad = (_gl.slice(_s + 20, _e).match(/^\s*const\s+\S.*$/gm) || [])
+      const _sh = fs.readFileSync('web/js/shader.js', 'utf8');
+      const _s = _sh.indexOf('const FRAG =');       // 从 **它之后** 开始扫 ✓（它本身是 JS ✗）
+      const _e = _sh.indexOf('}`;', _s);
+      const _bad = (_sh.slice(_s + 20, _e).match(/^\s*const\s+\S.*$/gm) || [])
         .map((x) => x.trim())
         .filter((x) => !/^const (uint NONE|vec3 OUTSIDE|int MAXR|int PRESCREEN_MIN_R)\b/.test(x));
       ok('GLSL 里只有那三个全局常量用 const（函数体里用会编不过 ✗）',
@@ -5004,7 +5006,7 @@ const factory = new Function(
    */
   {
     const fs2 = require('fs');
-    const pickJs = (s) => [...s.matchAll(/'([A-Za-z0-9_]+\.js)'|"([A-Za-z0-9_]+\.js)"/g)]
+    const pickJs = (s) => [...s.matchAll(/'([A-Za-z0-9_-]+\.js)'|"([A-Za-z0-9_-]+\.js)"/g)]
       .map((m) => m[1] || m[2]);
     const grab = (src, re) => { const m = src.match(re); return m ? m[0] : ''; };
     const buildList = pickJs(grab(fs2.readFileSync('build_standalone.py', 'utf8'),
@@ -5881,7 +5883,18 @@ const factory = new Function(
        *   验四件事：周长表建出来了 / 最细层层号传给了渲染器 /
        *   过半的邻居颜色能写进最细节点 / 关掉开关回退荒地灰 ✓ */
       {
-        ok('荒地自动上色：周长表建出来了（每块荒地都能查到邻居与边长）',
+        const _autoSaved = st.wasteAuto;
+        ok('荒地自动上色：默认关闭时周长表不预建（开图不扫整张省图 ✓）',
+           st.wasteAuto === false && st.wastePerim == null
+             && !!st.wastePidList && st.wastePidList.length > 0,
+           `荒地块 ${st.wastePidList ? st.wastePidList.length : 0} · 周长表 ${st.wastePerim ? st.wastePerim.size : 0}`);
+        st.wasteAuto = true;
+        st._wasteSig = null;
+        ex.refreshWasteAuto();          // 打开自动上色 → 按需建周长表
+        st.wasteAuto = _autoSaved;
+        st._wasteSig = null;
+        try { ex.refreshWasteAuto(); } catch (err) { /* 恢复灰 */ }
+        ok('荒地自动上色：周长表按需建出来了（每块荒地都能查到邻居与边长）',
            !!st.wastePidList && st.wastePidList.length > 0
              && !!st.wastePerim && st.wastePerim.size > 0,
            `荒地块 ${st.wastePidList ? st.wastePidList.length : 0} · 周长表 ${st.wastePerim ? st.wastePerim.size : 0}`);
@@ -5893,7 +5906,7 @@ const factory = new Function(
         /* 静态守卫：着色器里必须真的按 uFineTier 取荒地那份色 ✓
          *   （只把 uniform 传进去、着色器不读 = 画面一点变化都没有 ✗）*/
         {
-          const glsrc = fs.readFileSync(path.join(ROOT, 'web', 'js', 'gl.js'), 'utf8');
+          const glsrc = fs.readFileSync(path.join(ROOT, 'web', 'js', 'shader.js'), 'utf8');
           ok('荒地自动上色：着色器按 uFineTier 取色（不是 uTier / uEditTier ✗）',
              /titleAt\(pid, uFineTier\)/.test(glsrc) && /_fc\.a > 0\.5/.test(glsrc));
           /* 🔴 **顺序守卫** ✗✗（2026-10-17 用户报的 CK3 问题 ✓）

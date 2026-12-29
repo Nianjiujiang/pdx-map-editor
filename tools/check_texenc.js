@@ -30,14 +30,15 @@ function ok(name, cond, extra = '') {
 }
 
 const GL = fs.readFileSync(path.join(ROOT, 'web', 'js', 'gl.js'), 'utf8');
+const SH = fs.readFileSync(path.join(ROOT, 'web', 'js', 'shader.js'), 'utf8');
 const APP = fs.readFileSync(path.join(ROOT, 'web', 'js', 'app.js'), 'utf8');
 
 /** 抠出片元着色器源码（从 const FRAG = 到 makeLiteFragment 之前）*/
 function fragSrc() {
-  const a = GL.indexOf('const FRAG = ');
-  const b = GL.indexOf('function makeLiteFragment');
+  const a = SH.indexOf('const FRAG = ');
+  const b = SH.indexOf('function makeLiteFragment');
   if (a < 0 || b < 0) throw new Error('找不到 FRAG / makeLiteFragment');
-  const s = GL.slice(a, b);
+  const s = SH.slice(a, b);
   return s.slice(s.indexOf('`') + 1, s.lastIndexOf('`'));
 }
 const FRAG = fragSrc();
@@ -113,11 +114,12 @@ console.log('\n=== C. 精简版着色器（链接失败时的保底）===');
 
 console.log('\n=== C2. 中间档着色器（Adreno 613 链接失败的退路）===');
 {
-  const a = GL.indexOf('function cutAuxBlock');
-  const b = GL.indexOf('function ctxLost');
+  const a = SH.indexOf('function cutAuxBlock');
+  const b = SH.indexOf('const TIER_CUTS');
   ok('能抠出切块函数', a >= 0 && b > a, `@${a} / @${b}`);
   const mk = a >= 0 && b > a
-    ? new Function(GL.slice(a, b) + '; return { cutAuxBlock, makeMidFragment, makeBorderOnlyFragment, makeTitleOnlyFragment };')()
+    ? new Function(SH.slice(a, b).replace(/^export /gm, '')
+      + '; return { cutAuxBlock, makeMidFragment, makeBorderOnlyFragment, makeTitleOnlyFragment };')()
     : null;
   const mid = mk ? mk.makeMidFragment(FRAG) : null;
   const border = mk ? mk.makeBorderOnlyFragment(FRAG) : null;
@@ -214,7 +216,7 @@ console.log('\n=== E2. 旗面底下照常画省界（2026-11-03 收回）===');
    *   「我没让你隐藏旗帜下的省份边界吧？」✓ 省界要照常画 ✗ 于是整段撤回 ✓
    *   这里反过来钉住：**不许**再出现按旗面屏蔽边界的那两个判断 ✓（防我哪天又顺手加回去）*/
   ok('边界块没有按旗面屏蔽（_flagNoBorder 不该存在）', !/_flagNoBorder/.test(GL));
-  ok('边界块的 if 仍是原来那句', /if \(pidAt\(ip\) != 0u\) \{/.test(GL));
+  ok('边界块的 if 仍是原来那句', /if \(pidAt\(ip\) != 0u\) \{/.test(SH));
 }
 
 console.log('\n=== F. 报告里写清楚走了哪条降级路 ===');
@@ -263,7 +265,7 @@ console.log('\n=== G. 采样器精度（ANGLE 上不写就是编译不过）==='
   /* 贪心抓一遍整个 gl.js：所有含 `#version 300 es` 的片元着色器模板都要有 ✓
      （主着色器 / 自检着色器 / 以后新加的 —— 一个都不许漏 ✓）*/
   {
-    const shaders = [...GL.matchAll(/`#version 300 es[\s\S]*?`/g)]
+    const shaders = [...(GL + '\n' + SH).matchAll(/`#version 300 es[\s\S]*?`/g)]
       .map((m) => m[0])
       .filter((s) => /\buniform\s+\w*sampler\w*/.test(s) || /\buniform\s+\w+\s+\w*sampler/.test(s));
     let bad = 0;
@@ -294,7 +296,7 @@ console.log('\n=== H. 着色器模板完整性（反引号不许进注释）==='
    *      → 只有编译着色器时才会炸，又一次"本地测不出来"✓
    *  → 这条断言：**FRAG 模板里出现任何反引号就红** ✓
    */
-  const src = GL;
+  const src = SH;
   const bt = String.fromCharCode(96);
   // FRAG 从 `const FRAG = ` + 反引号 开始，到**下一个反引号**为止 —— 正常应该是几万字符
   const m = new RegExp('const FRAG = ' + bt + '([\\s\\S]*?)' + bt).exec(src);

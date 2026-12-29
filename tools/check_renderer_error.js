@@ -31,9 +31,10 @@ function ok(name, cond, extra = '') {
   console.log(`  ${cond ? '✔' : '✘'} ${name}${extra ? '  → ' + extra : ''}`);
 }
 
-// ---- 把 gl.js 的 `export` 剥掉，在 vm 里跑（跟单文件版同一个手法）
-const glSrc = fs.readFileSync(path.join(ROOT, 'web', 'js', 'gl.js'), 'utf8')
-  .replace(/^export /gm, '');
+// ---- 把模块的 `export` / `import` 剥掉，在 vm 里跑（跟单文件版同一个手法）
+const strip = (f) => fs.readFileSync(path.join(ROOT, 'web', 'js', f), 'utf8')
+  .replace(/^export /gm, '').replace(/^import .*$/gm, '');
+const glSrc = strip('render-scale.js') + '\n' + strip('shader.js') + '\n' + strip('gl.js');
 const sandbox = {
   console, window: {}, document: {},
   Uint8Array, Uint16Array, Int32Array, Float32Array, Float64Array,
