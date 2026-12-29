@@ -3152,7 +3152,9 @@ function invalidate() {
   const v = viewRect();
   renderer.setView(v.x, v.y, v.w, v.h);
   labelDirty = true;
-  $('status-zoom').textContent = (state.cam.scale * 100).toFixed(0) + '%';
+  const zoomEl = $('status-zoom');
+  const zoomText = (state.cam.scale * 100).toFixed(0) + '%';
+  if (zoomEl && zoomEl.textContent !== zoomText) zoomEl.textContent = zoomText;
 }
 
 /** 按视口比例平移视角（方向键用）。invalidate 里会做边界夹取，跑不出地图*/
@@ -3298,12 +3300,15 @@ function updateHover(clientX, clientY) {
     const hl = hoverTargetTid(pid, state.hover.tids[viewTierFor(pid)]);
     // 海 / 山是背景板，不给选中，也不高亮
     applyHoverHighlight(pid, hl);
-    labelDirty = true;
+    /* 悬停高亮只改着色器状态；标签层不看 hover（drawPoints 里 HOT 恒为 false），
+     * 不能在这里置 labelDirty —— 否则鼠标每换一格都要整层重画一遍地名。 */
     updateCursor(hl, pid);
   }
   state.hover.inside = true;
 
-  $('status-pos').textContent = `${Math.floor(mx)}, ${Math.floor(my)}`;
+  const posEl = $('status-pos');
+  const posText = `${Math.floor(mx)}, ${Math.floor(my)}`;
+  if (posEl && posEl.textContent !== posText) posEl.textContent = posText;
   positionHoverCard(clientX, clientY);
 }
 
@@ -8564,7 +8569,6 @@ function bindEvents() {
         state.hover.inside = false;
         $('hover-card').hidden = true;
         renderer.setHover(null);
-        labelDirty = true;
       }
       return;
     }
@@ -8580,7 +8584,6 @@ function bindEvents() {
         state.hover.inside = false;
         $('hover-card').hidden = true;
         renderer.setHover(null);
-        labelDirty = true;
       }
       return;
     }
@@ -8598,7 +8601,6 @@ function bindEvents() {
     state.hover.inside = false;
     $('hover-card').hidden = true;
     renderer.setHover(null);
-    labelDirty = true;
   });
 
   // 右键取色（顺便把浏览器菜单挡掉）
@@ -10077,7 +10079,7 @@ function frameBody() {
     }
   }
   const _pT1 = performance.now();
-  const drew = renderer.render();
+  renderer.render();
   frameStep('旗帜框', flagTick);
   PERF.mark('render', performance.now() - _pT1);
   const now = performance.now();
@@ -10105,7 +10107,10 @@ function frameBody() {
     }
   }
 
-  if (drew || labelDirty) {
+  /* 标签只跟「标签自己的输入」走：视口 / 层级 / 涂色 / 开关 / 字体变化都会置 labelDirty。
+   * 不能再用 `renderer.render() 这次画了没` 当闸 —— 悬停高亮也会让着色器重绘一帧，
+   * 可标签层完全不看 hover，跟着重画纯属浪费（实测每次换地块约 2.4ms）。 */
+  if (labelDirty) {
     // 两套地名各自独立：原有的（头衔/地区名）和玩家的（手绘色块名），
     // 谁开着画谁，两套都开就合并成一张名单一次画完
     /*
