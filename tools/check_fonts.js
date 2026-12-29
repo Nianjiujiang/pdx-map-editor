@@ -30,6 +30,7 @@ function ok(name, cond, extra = '') {
 const SRC_FONTS = fs.readFileSync(path.join(ROOT, 'web', 'js', 'fonts.js'), 'utf8');
 const SRC_LABELS = fs.readFileSync(path.join(ROOT, 'web', 'js', 'labels.js'), 'utf8');
 const SRC_APP = fs.readFileSync(path.join(ROOT, 'web', 'js', 'app.js'), 'utf8');
+const SRC_CONFIG = fs.readFileSync(path.join(ROOT, 'web', 'js', 'config.js'), 'utf8');
 const SRC_HTML = fs.readFileSync(path.join(ROOT, 'web', 'index.html'), 'utf8');
 const SRC_BUILD = fs.readFileSync(path.join(ROOT, 'build_standalone.py'), 'utf8');
 
@@ -216,7 +217,7 @@ function loadBitmap() {
     ok('选完字体真的推到标签层（setLabelFont ✓）',
       /setLabelFont\('place'/.test(SRC_APP) && /setLabelFont\('power'/.test(SRC_APP));
     ok('选择会落盘（fontFacePlace / fontFacePower 进了设置 ✓）',
-      /fontFacePlace: ''/.test(SRC_APP) && /fontFacePower: ''/.test(SRC_APP) && /scheduleSave\(\)/.test(SRC_APP));
+      /fontFacePlace: ''/.test(SRC_CONFIG) && /fontFacePower: ''/.test(SRC_CONFIG) && /scheduleSave\(\)/.test(SRC_APP));
     ok('导入时取的是 arrayBuffer（不是把 File 直接塞进库 ✗）',
       /await g\.other\.arrayBuffer\(\)/.test(SRC_APP) && /await (g|o)\.dds\.arrayBuffer\(\)/.test(SRC_APP));
     /* 🔴 **多页字体**（2026-10-20 ✓ 用户：CN_mapfont_0/1 要合一起才全） */
