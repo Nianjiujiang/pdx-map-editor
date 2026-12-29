@@ -10134,7 +10134,7 @@ function rebuildPaintBlocks(all = false, unpainted = false) {
  * 若当作“当前层级的边界图”，每次涂色都要重算，即那 1 秒的卡顿
  */
 function refreshBorderField() {
-  if (!renderer || !renderer.setBorderDepth) return;
+  if (!renderer || !renderer.setBorderDepth || renderer.ctxLost) return;
   /* 手机上不生成（显存吃紧 退回射线：画得对，只是慢一点）*/
   const _smallScreen = (typeof window !== 'undefined') && window.innerWidth
     && window.innerWidth <= 900;
