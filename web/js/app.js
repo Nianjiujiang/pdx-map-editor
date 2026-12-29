@@ -1460,6 +1460,16 @@ async function buildWastePerimeterFromTiles(tm, tiles) {
 }
 
 /** 开图时把周长表准备好（有像素图立刻算；分块图先给近似，后台再算精确）*/
+/**
+ * 按需建荒地周长表。
+ * 自动上色默认关闭，开图时不必扫整张省份图 / 后台拉一遍瓦片；
+ * 等用户真正打开开关（refreshWasteAuto 走到这里）再建。
+ */
+function ensureWastePerimeter() {
+  if (!state.wastePerim) setupWastePerimeter();
+  return state.wastePerim;
+}
+
 function setupWastePerimeter() {
   const nWaste = buildWastePidIndex();
   state.wastePerim = new Map();
@@ -1561,7 +1571,7 @@ function wasteVoteColor(nb, prevAuto, isEra, regionTier) {
 /** 重算所有荒地的自动色，写进它们最细层节点的 LUT。返回真正变了的块数。*/
 function refreshWasteAuto() {
   if (!renderer || !renderer.setLutColor || !state.titles || !state.meta) return 0;
-  if (!state.wastePidList || !state.wastePerim || !state.wasteFineTid) return 0;
+  if (!state.wastePidList || !state.wasteFineTid) return 0;
   const grey = wasteGrey();
   const fineTid = state.wasteFineTid;
   const lut = renderer.lutData;
@@ -1580,6 +1590,7 @@ function refreshWasteAuto() {
     return n;
   };
   if (!state.wasteAuto) return writeGrey();
+  if (!ensureWastePerimeter()) return writeGrey();
 
   const nEra = eraTierCount();
   const isEra = state.tier >= 0 && state.tier < nEra;
@@ -10642,9 +10653,6 @@ function rebuildPaintBlocks(all = false, unpainted = false) {
  *   → 加 150ms 防抖（松手之后算一次就够了）。
  * @param {boolean} now true = 立刻算（开图那一次）
  */
-/** 上一次算的时候「身份相关的输入」长什么样 —— 没变就不重算 */
-/** 去掉「涂色进度」的核心签名 —— 跟 borderFieldSig 只差它时，说明这次是涂色触发的 */
-let borderFieldSigCore = '';
 /**
  * 计算粗筛位图并推给渲染器
  * 仅在加载地图时执行一次，换层 / 换粒度 / 涂色均不再调用
@@ -10671,6 +10679,33 @@ function refreshBorderField() {
   console.log('[粗筛] ' + msg);
   if (window.PDXLOG) window.PDXLOG.event('粗筛', msg);
   renderer.setBorderDepth(bd.bits, bd.bw, bd.h);
+}
+
+/**
+ * 把粗筛位图推迟到首帧之后算。
+ * 它只用于加速边界射线（没有它画面也正确），开图时没必要为它多等
+ * 50~160ms；先让地图上屏，再在空闲任务里补算并置脏重绘一帧。
+ * 用 rAF 再套 setTimeout：确保排在 boot 末尾那次 requestAnimationFrame(frame)
+ * 之后、且已经让浏览器完成一次绘制。
+ */
+function scheduleBorderField() {
+  if (state._borderFieldScheduled) return;
+  state._borderFieldScheduled = true;
+  const run = () => {
+    state._borderFieldScheduled = false;
+    try {
+      refreshBorderField();
+      bootMark('⑥算粗筛后');
+    } catch (err) {
+      bootMark('⑥粗筛失败: ' + (err && err.message ? err.message : err));
+      rawErr('✗ 粗筛失败：' + (err && err.message ? err.message : err));
+    }
+  };
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(() => setTimeout(run, 0));
+  } else {
+    setTimeout(run, 0);
+  }
 }
 
 
@@ -10704,36 +10739,56 @@ function buildBorderDepth(opts) {
    */
   const bw = (W + 7) >> 3;
   const bits = new Uint8Array(bw * H);
-  const _get = (x, y) => (bits[y * bw + (x >> 3)] >> (x & 7)) & 1;
-  const _set = (x, y) => { bits[y * bw + (x >> 3)] |= (1 << (x & 7)); };
   let front = [];                       // 本轮要往外扩的格（只存"新点亮"的）
+  /* ① 标轮廓：内层循环把位运算全部摊开（不调闭包）——
+   *    每像素都要判两次，CK3 42M 像素时函数调用开销占大头。 */
   for (let y = 0; y < H; y++) {
     const row = y * W;
+    const bRow = y * bw;
     for (let x = 0; x < W; x++) {
       const i = row + x, p = pids[i];
       if (p <= 0) continue;
       /* 右边 / 下边是别的省 → 这一格和对面那一格都在缝上 */
       if (x + 1 < W && pids[i + 1] !== p) {
-        if (!_get(x, y)) { _set(x, y); front.push(i); }
-        if (!_get(x + 1, y)) { _set(x + 1, y); front.push(i + 1); }
+        let bi = bRow + (x >> 3), mask = 1 << (x & 7);
+        if (!(bits[bi] & mask)) { bits[bi] |= mask; front.push(i); }
+        const x1 = x + 1;
+        bi = bRow + (x1 >> 3); mask = 1 << (x1 & 7);
+        if (!(bits[bi] & mask)) { bits[bi] |= mask; front.push(i + 1); }
       }
       if (y + 1 < H && pids[i + W] !== p) {
-        if (!_get(x, y)) { _set(x, y); front.push(i); }
-        if (!_get(x, y + 1)) { _set(x, y + 1); front.push(i + W); }
+        let bi = bRow + (x >> 3), mask = 1 << (x & 7);
+        if (!(bits[bi] & mask)) { bits[bi] |= mask; front.push(i); }
+        bi += bw;
+        if (!(bits[bi] & mask)) { bits[bi] |= mask; front.push(i + W); }
       }
     }
   }
-  /* ② 膨胀 2 格：只从上一轮新点亮的那一圈往外扩 不扫全图
- * 每轮只看 newList（本轮刚点亮的）—— 不然同一轮里会连锁扩散出去 */
+  /* ② 膨胀 2 格：只从上一轮新点亮的那一圈往外扩，不扫全图。
+   *    每轮只看 front（本轮刚点亮的）—— 不然同一轮里会连锁扩散出去。 */
   for (let pass = 0; pass < 2; pass++) {
     const nextList = [];
     for (let n = 0; n < front.length; n++) {
       const i = front[n];
       const y = (i / W) | 0, x = i - y * W;
-      if (x + 1 < W && !_get(x + 1, y)) { _set(x + 1, y); nextList.push(i + 1); }
-      if (x > 0 && !_get(x - 1, y)) { _set(x - 1, y); nextList.push(i - 1); }
-      if (y + 1 < H && !_get(x, y + 1)) { _set(x, y + 1); nextList.push(i + W); }
-      if (y > 0 && !_get(x, y - 1)) { _set(x, y - 1); nextList.push(i - W); }
+      const bRow = y * bw;
+      if (x + 1 < W) {
+        const b2 = bRow + ((x + 1) >> 3), m2 = 1 << ((x + 1) & 7);
+        if (!(bits[b2] & m2)) { bits[b2] |= m2; nextList.push(i + 1); }
+      }
+      if (x > 0) {
+        const b2 = bRow + ((x - 1) >> 3), m2 = 1 << ((x - 1) & 7);
+        if (!(bits[b2] & m2)) { bits[b2] |= m2; nextList.push(i - 1); }
+      }
+      const bi = bRow + (x >> 3), mask = 1 << (x & 7);
+      if (y + 1 < H) {
+        const b2 = bi + bw;
+        if (!(bits[b2] & mask)) { bits[b2] |= mask; nextList.push(i + W); }
+      }
+      if (y > 0) {
+        const b2 = bi - bw;
+        if (!(bits[b2] & mask)) { bits[b2] |= mask; nextList.push(i - W); }
+      }
     }
     front = nextList;
   }
@@ -15104,12 +15159,12 @@ async function boot() {
      * 放在 `provPos` 那几行后、上传显卡前 —— 不依赖显卡、也不拖慢开图
      * （EU5 四万多个地块走一趟只需几毫秒） */
     state.waterKindArr = buildWaterKindMask();
-    /* 荒地自动上色的周长表
-     * 必须等 `titlemap` + `provinceIds` 都有值之后再跑
-     * —— 荒地名单来自最细层归属，周长来自像素图 / 邻接表
-     * 有整张 id 图的模式（除 EU5 原尺寸）直接扫，CK3 耗时 0.08s
-     * 分块图先按邻接表给近似，开图后再后台算精确的（见 scheduleTileWastePerimeter） */
-    setupWastePerimeter();
+    /* 荒地索引（最细层归属 → 荒地名单）只需一次线性扫，开图时建；
+     * 周长表（扫整张省份图 / 后台拉瓦片）只给「自动上色」用，而它默认关闭
+     * —— 留到用户打开开关时按需建（ensureWastePerimeter），别在开图时白等。 */
+    buildWastePidIndex();
+    state.wastePerim = null;
+    state._wastePerimSeq = (state._wastePerimSeq || 0) + 1;
     /* 横跨左右的那批头衔
      * 必须排在 `state.provinceIds` + `state.titlemap` 都有值之后
      * —— 它扫的是像素图（左右两列）+ 查 `titlemap`（与上面那张表同一个约束）
@@ -15304,21 +15359,9 @@ async function boot() {
     }
     _tick('建标签索引');
 
-    /* 边界图重算一次 —— 此时层号、粒度、多级链都已确定
-     * 开图早期那次（state.tier 还是 -1）算出来的可能是空的，这次才是准的
-     * 边界图按「当前层 + 当前粒度」算身份，而这两样在 boot 前半段还没定值 */
-    /* 这里必须打点 —— 日志绿字走到「④数据OK」之后不再前进时，
-     * 上面那句 refreshBorderField() 正是「④之后、藏遮罩前」唯一的重活
-     * （它要在 CPU 上把整张图扫一遍、算粗筛位图，手机上可能很慢）
-     * 卡住即卡在它；顺利通过则说明它在手机上没有问题 */
-    bootMark('⑤算粗筛前');
-    try {
-      refreshBorderField();
-      bootMark('⑥算粗筛后');
-    } catch (err) {
-      bootMark('⑥粗筛失败: ' + (err && err.message ? err.message : err));
-      rawErr('✗ 粗筛失败：' + (err && err.message ? err.message : err));
-    }
+    /* 粗筛位图只加速边界射线，推迟到首帧之后算（见 scheduleBorderField）：
+     * 它要扫整张省图（CK3 42M 像素约 160ms），放在这里只会拖慢开图。 */
+    bootMark('⑤粗筛延后');
 
     setBoot('就绪', 100);
     /* 后台把着色器升到最高可用档（不冻界面，失败维持现状） */
@@ -15476,6 +15519,7 @@ async function boot() {
     try { LOG.env('地图规模', `${meta.numTitles} ${GAME.entity} · ${meta.numProvinces} 个地块 · 数据 ${meta.generated}`); } catch (e) { /* 忽略 */ }
 
     requestAnimationFrame(frame);
+    scheduleBorderField();
     /* 遮罩是靠延时藏的，所以「黑屏」也可能是遮罩没藏掉
      * 这里打两个点：到这儿了 / 遮罩真的藏了 */
     bootMark('⑧进帧循环');
