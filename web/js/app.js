@@ -21,6 +21,8 @@ import { TileMap } from './tilemap.js';
 import { importPack, listPacks, getPack, removePack, exportPackBytes, packStoreMode, listMaps, getMap, putMap, deleteMap, getFileBytes } from './packstore.js';
 /* 色标数据（ColorBrewer）；打包顺序排在 app.js 前面。 */
 import { BREWER, BREWER_NAMES, brewerLevels, brewerColors } from './brewer.js';
+import { GAMES, MAP_CHOICES, TOOLS, SET_DEFAULTS, W_STEPS, PW_STEPS, CONC_STEPS, TYPE_LABEL, NAME_POLICY, KIND_SETTING, NATURE_RGB, CATEGORY_NAME } from './config.js';
+import { UPDATE, bindUpdateCheck, fetchReleaseAssets, downloadAsset, prettyPackName } from './update.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -104,347 +106,12 @@ function bindAuthorLinks() {
   }
 }
 
-/* 检查更新：入口在启动页版本号旁。点击后查询 GitHub 最新 release 的 tag：
- *   比当前 `<meta name="pdx-version">` 新 → 下载对应的 .html 资源
- *   相同 → 「已是最新」；请求失败 → 「检查失败」（不弹窗、不阻塞）
- *
- * 只下载、不自动替换的原因：
- *   ① release 资源位于 release-assets.githubusercontent.com，响应无 CORS 头（ACAO 为空），
- *      JS 无法取回字节，也无法校验
- *   ② 单文件以 file:// 打开，浏览器不允许页面写入自身所在文件
- *   因此采用 <a download>：下载由浏览器接管，由使用者替换旧文件；
- *   全自动更新需要改为 https 部署。
- *
- * 接口使用 releases/latest（带 `Access-Control-Allow-Origin: *`，file:// 下可读）；
- * 限额 60 次/小时/IP，只在点击后请求一次，不做后台轮询。
- */
-const UPDATE = {
-  repo: 'Nianjiujiang/pdx-map-editor',
-  version: metaOf('pdx-version'),
-};
-
-/** 读一个 <meta name/content>（读不到就给空串）*/
-function metaOf(name) {
-  try {
-    const m = document.querySelector && document.querySelector('meta[name="' + name + '"]');
-    return m && m.content ? String(m.content).trim() : '';
-  } catch (e) { return ''; }
-}
-
-/** "v1.10.2" → [1,10,2]（非数字当 0 后缀 -beta 之类直接忽略）*/
-function verParts(s) {
-  const m = String(s || '').match(/(\d+)(?:\.(\d+))?(?:\.(\d+))?/);
-  return m ? [+m[1] || 0, +m[2] || 0, +m[3] || 0] : [0, 0, 0];
-}
-
-/*  remote 版本是否高于 local */
-function verNewer(remote, local) {
-  const a = verParts(remote), b = verParts(local);
-  for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] > b[i];
-  return false;
-}
-
-/**
- * 点「检查更新」→ 查 → 有新的就点一下下载
- * @param {HTMLButtonElement} btn
- */
-async function checkUpdate(btn) {
-  const label = btn.textContent;
-  const restore = (text, ms) => {
-    setTimeout(() => {
-      btn.textContent = label;
-      btn.disabled = false;
-      btn.classList.remove('is-new');
-    }, ms);
-  };
-  btn.disabled = true;
-  btn.classList.remove('is-new');
-  btn.textContent = '检查中…';
-
-  let rel = null;
-  try {
-    const ac = typeof AbortController === 'function' ? new AbortController() : null;
-    const t = setTimeout(() => { try { ac && ac.abort(); } catch (e) {} }, 12000);
-    const r = await fetch('https://api.github.com/repos/' + UPDATE.repo + '/releases/latest', {
-      headers: { Accept: 'application/vnd.github+json' },
-      signal: ac ? ac.signal : undefined,
-      cache: 'no-store',
-    });
-    clearTimeout(t);
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    rel = await r.json();
-  } catch (e) {
-    btn.textContent = '检查失败，点击重试';
-    restore('', 4000);
-    try { PDXLOG.event('update', '检查更新失败：' + (e && e.message)); } catch (_) {}
-    return;
-  }
-
-  const tag = String(rel && rel.tag_name || '');
-  const latest = tag.replace(/^v/i, '');
-  if (!latest || !verNewer(latest, UPDATE.version)) {
-    btn.textContent = '已是最新 v' + (UPDATE.version || '?');
-    restore('', 4000);
-    return;
-  }
-
-  /* 挑对应那一份资源：手机版跑的就拿手机版 （data-mobile 由 mobile/patch.py 打上）*/
-  const wantMobile = document.documentElement.hasAttribute('data-mobile');
-  const wantName = wantMobile ? 'pdx-map-editor-mobile.html' : 'pdx-map-editor.html';
-  const assets = Array.isArray(rel.assets) ? rel.assets : [];
-  /* 兜底同样按平台区分
- *   兜底不能接受任意 .html：release 缺少手机版时，手机版会下载到电脑版，安装后界面布局错误。
- *   手机版只在名称含 mobile 的资源中兜底；电脑版只在名称不含 mobile 的资源中兜底。
- */
-  const hit = assets.find(a => a && a.name === wantName)
-    || assets.find(a => a && /\.html$/i.test(a.name)
-      && (wantMobile ? /mobile/i.test(a.name) : !/mobile/i.test(a.name)));
-
-  btn.classList.add('is-new');
-  btn.textContent = '发现 v' + latest + '，正在下载…';
-  try { PDXLOG.event('update', '发现新版本 ' + latest + '（本地 v' + UPDATE.version + '）'); } catch (_) {}
-
-  if (!hit || !hit.browser_download_url) {
-    btn.textContent = '未找到 .html，正在打开发布页';
-    btn.disabled = false;   // 不放开的话 onclick 永远不触发（disabled 的按钮不派发事件）
-    btn.onclick = () => window.open(rel.html_url || ('https://github.com/' + UPDATE.repo + '/releases/latest'), '_blank', 'noopener');
-    return;
-  }
-
-  /* 直接抓下载链接：跨域时 `download` 属性会被忽略，靠 GitHub 自己的
-     Content-Disposition: attachment 落地 所以文件名会是资源名*/
-  const a = document.createElement('a');
-  a.href = hit.browser_download_url;
-  a.download = hit.name;
-  a.rel = 'noopener';
-  a.style.display = 'none';
-  document.body.appendChild(a);
-  a.click();
-  setTimeout(() => { try { a.remove(); } catch (e) {} }, 800);
-
-  btn.textContent = 'v' + latest + ' 已开始下载，用它换掉旧文件';
-  setTimeout(() => {
-    btn.textContent = '重新下载 v' + latest;
-    btn.disabled = false;
-  }, 6000);
-}
-
-/* 接入「检查更新」（与署名一同初始化，启动页加载后即可点击） */
-function bindUpdateCheck() {
-  UPDATE.version = metaOf('pdx-version');
-  const btn = $('btn-check-update');
-  if (!btn) return;
-  btn.addEventListener('click', () => { checkUpdate(btn); });
-}
 bindAuthorLinks();
 bindUpdateCheck();
 
-/* 「下载地图包」使用的两个底层工具
- * 选图页按下「下载地图包」后，卡片区切换为可下载卡片：点击即下载对应地图包，下载完成移除该卡，
- * 全部完成后恢复正常界面（流程见 bindPackDownload）。
- * 本段只负责两个底层函数。
- */
-let PACK_ASSETS_CACHE = null;
-
-/** 问 GitHub 最新 release 要 .pdxmap 清单 （问过一次就缓存，接口一小时只给 60 次）*/
-async function fetchReleaseAssets() {
-  if (PACK_ASSETS_CACHE) return PACK_ASSETS_CACHE;
-  const r = await fetch('https://api.github.com/repos/' + UPDATE.repo + '/releases/latest', {
-    headers: { Accept: 'application/vnd.github+json' },
-    cache: 'no-store',
-  });
-  if (!r.ok) throw new Error('HTTP ' + r.status);
-  const rel = await r.json();
-  PACK_ASSETS_CACHE = {
-    assets: (Array.isArray(rel.assets) ? rel.assets : [])
-      .filter(a => a && /\.pdxmap$/i.test(a.name))
-      .sort((a, b) => String(a.name).localeCompare(String(b.name))),
-    htmlUrl: rel.html_url || ('https://github.com/' + UPDATE.repo + '/releases/latest'),
-  };
-  return PACK_ASSETS_CACHE;
-}
-
-/* 将资源交由浏览器下载（跨域无法读取字节，只能由浏览器落盘；同「检查更新」） */
-function downloadAsset(url, name) {
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = name;
-  a.rel = 'noopener';
-  a.style.display = 'none';
-  document.body.appendChild(a);
-  a.click();
-  setTimeout(() => { try { a.remove(); } catch (e) {} }, 800);
-}
-
-/**
- * 地图包的显示名
- *   pdx-hoi4-vanilla.pdxmap → 「HOI4 原版」；pdx-hoi4-alt.pdxmap → 「HOI4 修改边界」
- *   卡片上不显示版本号：名称右侧不放其他内容 无法识别的包原样显示文件名，不做猜测
- */
-const PACK_DISPLAY_NAMES = {
-  'ck3-vanilla': 'CK3 原版',
-  'eu4-vanilla': 'EU4 原版',
-  'eu5-full': 'EU5 原版',
-  'vic3-vanilla': 'VIC3 原版',
-  'hoi4-vanilla': 'HOI4 原版',
-  'hoi4-alt': 'HOI4 修改边界',
-};
-const PACK_GAME_NAMES = { ck3: 'CK3', eu4: 'EU4', hoi4: 'HOI4', vic3: 'VIC3', eu5: 'EU5' };
-const PACK_VARIANT_NAMES = { vanilla: '原版', alt: '改版', full: '完整' };
-
-function prettyPackName(file) {
-  const base = String(file).replace(/\.pdxmap$/i, '').replace(/^pdx-/i, '');
-  if (PACK_DISPLAY_NAMES[base.toLowerCase()]) return PACK_DISPLAY_NAMES[base.toLowerCase()];
-  const m = /^([a-z0-9]+)-(.+)$/i.exec(base);
-  if (!m) return base;
-  const g = PACK_GAME_NAMES[m[1].toLowerCase()];
-  if (!g) return base;
-  return g + ' ' + m[2].split('-').map((w) => PACK_VARIANT_NAMES[w] || w).join(' ');
-}
-
-/** 字节数说人话（1.5 MB / 924 KB）*/
-function fmtSize(n) {
-  const b = Number(n) || 0;
-  if (b >= 1048576) return (b / 1048576).toFixed(1) + ' MB';
-  if (b >= 1024) return Math.round(b / 1024) + ' KB';
-  return b + ' B';
-}
-
-/**
- * 每个游戏的术语、存档键与显示名
- *
- * 渲染层由两个游戏共用：EU4 的「省份 / 地区 / 区域 / 大洲」同为五级，与 titlemap 的 5 行一一对应，差异仅在叫法。
- *
- * 仅保留实际读取的字段：`modName` / `exportKind` / `exportTip` / `brushTip` 已删除，全仓库无消费者（编辑器未实现「导出 mod」），保留会误导。
- */
-const GAMES = {
-  /* CK2 是独立模式，并非「CK3 加别名」。渲染层与 CK3 共用（同为五级头衔界面），但规则各自定义：
- * · 四级而非五级：帝国 / 王国 / 公爵领 / 伯爵领，无男爵领；CK2 的男爵领是伯爵领内的地产，不占地图像素（层名与层数一律读 `meta.tiers`，前端不得硬编码，见 build_ck2.py 开头）。
- * · 名称含中文：走汉化 mod 的「自造三字节」编码（`parsers/ck2/hanhua.py` 回退链：汉化中文 → 原版英文 → 键名），搜索支持中英文。
- * · 剧本层为 1066（日期读游戏书签，见 `meta.bookmark`），另有「空白剧本」一层，构造与其他游戏相同。
- */
-  ck2: {
-    id: 'ck2',
-    name: 'CK2',
-    brand: 'CK', brandSmall: 'II',
-    title: 'CK2 · 悖论制图',
-    entity: '头衔',
-    saveKey: 'ck2-map-editor/v1',
-    filePrefix: 'ck2',
-    searchHint: '支持中文名、英文名，以及 c_/d_/k_/e_ 开头的 key',
-    searchPlaceholder: '',
-    pickHint: '这个颜色在数据里归好几个头衔，挑一个当标记',
-    colorTip: '显示头衔自带的颜色',
-    borderTip: '给头衔区域描边（和「填色·边界」二选一）',
-    labelsTip: '在地图上标出头衔名字',
-    notInMap: '这块地不在 CK2 的地图范围内。',
-  },
-  ck3: {
-    id: 'ck3',
-    name: 'CK3',
-    brand: 'CK', brandSmall: 'III',
-    title: 'CK3 · 悖论制图',
-    entity: '头衔',
-    saveKey: 'ck3-map-editor/v1',
-    filePrefix: 'ck3',
-    searchHint: '支持中文名、英文名、c_/d_/k_/e_ 开头的 key',
-    searchPlaceholder: '',
-    pickHint: '这个颜色在数据里归好几个头衔，挑一个当标记',
-    colorTip: '显示头衔自带的颜色',
-    borderTip: '给头衔区域描边（和「填色·边界」二选一）',
-    labelsTip: '在地图上标出头衔名字',
-    notInMap: '这块地不在 CK3 的地图范围内。',
-  },
-  eu4: {
-    id: 'eu4',
-    name: 'EU4',
-    brand: 'EU', brandSmall: 'IV',
-    title: 'EU4 · 悖论制图',
-    entity: '省份',
-    saveKey: 'eu4-map-editor/v1',
-    filePrefix: 'eu4',
-    searchHint: '支持 TAG 与势力名、区域名、地区名、省份名；key 形如 SWE / p_118 / brittany_area。',
-    searchPlaceholder: '',
-    pickHint: '这个颜色在数据里归好几个省份，挑一个当标记',
-    colorTip: '显示省份 / 地区自带的颜色',
-    borderTip: '给省份区域描边（和「填色·边界」二选一）',
-    labelsTip: '在地图上标出地名',
-    notInMap: '这块地不在 EU4 的地图范围内。',
-  },
-  hoi4: {
-    id: 'hoi4',
-    name: 'HOI4',
-    brand: 'HOI', brandSmall: 'IV',
-    title: 'HOI4 · 悖论制图',
-    entity: '省份',
-    saveKey: 'hoi4-map-editor/v1',
-    filePrefix: 'hoi4',
-    searchHint: '支持 TAG 与势力名、州名、战略区名、城市名；key 形如 GER / STATE_118 / STRATEGICREGION_1。',
-    searchPlaceholder: '',
-    pickHint: '这个颜色在数据里归好几个省份，挑一个当标记',
-    colorTip: '显示国家 / 州自带的颜色',
-    borderTip: '给省份区域描边（和「填色·边界」二选一）',
-    labelsTip: '在地图上标出地名',
-    notInMap: '这块地不在 HOI4 的地图范围内。',
-  },
-  eu5: {
-    id: 'eu5',
-    name: 'EU5',
-    brand: 'EU', brandSmall: 'V',
-    title: 'EU5 · 悖论制图',
-    entity: '地点',
-    saveKey: 'eu5-map-editor/v1',
-    filePrefix: 'eu5',
-    searchHint: '支持 TAG 与势力名，以及 国家 / 区域 / 地区 / 省份 / 地点的名字。',
-    searchPlaceholder: '',
-    pickHint: '这个颜色在数据里归好几个地块，挑一个当标记：',
-    colorTip: '显示地块自带的颜色',
-    borderTip: '给地块描边（和「填色·边界」二选一）',
-    labelsTip: '在地图上标出地名',
-    notInMap: '这块地不在 EU5 的地图范围内。',
-  },
-  vic3: {
-    id: 'vic3',
-    /* 显示名统一为「VIC3」
- *   只改对外显示名，以下字段保持不变：
- *     · `id: 'vic3'` / `game: 'vic3'`（数据 meta、存档键、测试均在用）
- *     · `dir: '/data_vic3'`（缓存目录）
- *     · `saveKey` / `filePrefix`（存档与导出文件名，变更会导致旧存档无法衔接）
- *     · `brand` / `brandSmall`（图形化标识：VIC + 上标 3，不是文字名）
- *   该改动不涉及任何数据 / 存档 / 路径，仅调整显示名。
- */
-    name: 'VIC3',
-    brand: 'VIC', brandSmall: '3',
-    title: '维多利亚3 · 悖论制图',
-    entity: '省份',
-    saveKey: 'vic3-map-editor/v1',
-    filePrefix: 'vic3',
-    searchHint: '支持 TAG 与势力名、州名、战略区名；key 形如 SWE / STATE_SVEALAND / p_118。',
-    searchPlaceholder: '',
-    pickHint: '这个颜色在数据里归好几个省份，挑一个当标记',
-    colorTip: '显示国家 / 州自带的颜色',
-    borderTip: '给省份区域描边（和「填色·边界」二选一）',
-    labelsTip: '在地图上标出地名',
-    notInMap: '这块地不在维多利亚3 的地图范围内。',
-  },
-};
 
 /** 当前是哪个游戏，boot 时按 meta.game 定*/
 let GAME = GAMES.ck3;
-
-/**
- * 可选地图。key 为单文件版内嵌数据的键，dir 为走服务时的目录。
- *
- * 仅收录游戏自带地图：创意工坊模组地图未取得作者授权，不进入对外发布的单文件（本地烘焙数据并加回条目即可使用）。
- */
-const MAP_CHOICES = [
-  { key: 'vanilla', emb: 'vanilla', dir: '/data',        game: 'ck3', label: 'CK3 原版',     note: '9216 × 4608' },
-  { key: 'eu4',     emb: 'eu4',     dir: '/data_eu4',    game: 'eu4', label: 'EU4 原版',     note: '5632 × 2048' },
-  { key: 'eu5full', emb: 'eu5full', dir: '/data_eu5_full', game: 'eu5', label: 'EU5 原版', note: '16384 × 8192' },
-  { key: 'vic3',    emb: 'vic3',    dir: '/data_vic3',   game: 'vic3', label: 'VIC3 原版',  note: '8192 × 3616' },
-  { key: 'hoi4',    emb: 'hoi4',    dir: '/data_hoi4',   game: 'hoi4', label: 'HOI4 原版',   note: '5632 × 2048' },
-  { key: 'hoi4alt', emb: 'hoi4alt', dir: '/data_hoi4_alt', game: 'hoi4', label: 'HOI4 修改边界', note: '5632 × 2048' },
-];
 
 // 层级数由数据 meta.tiers 决定：CK3 为 6 层（1066 与法理五级）。
 // EU4/HOI4 为 6~7 层，维多利亚3 为 5 层；层数不得硬编码，boot 时按 meta 填充
@@ -456,23 +123,6 @@ let TIER_HOTKEY = ['1', '2', '3', '4', '5'];
 /* 悬停链上的小徽章：CK3 为 e_/k_/…，EU4 为 ''/…（空串），boot 时从 meta 读取 */
 let TIER_BADGE = ['e_', 'k_', 'd_', 'c_', 'b_'];
 
-/* 工具栏不使用图标（桌面端仅文字，移动端底部固定一支笔图标 + 当前工具名）
- *   emoji 为彩色，与黑白界面冲突；自绘单色 SVG 观感不佳，故不采用图标方案。
- *   后续如需增加图标，桌面端与移动端需同时处理，避免风格割裂。
- */
-const TOOLS = [
-  { id: 'view', label: '查看', key: 'Q', tip: '' },
-  { id: 'pick', label: '吸管', key: 'W', tip: '' },
-  // 填色：与涂抹共用同一套范围算法，差别仅在于「按住拖动是否连发」
-  // 填色为单次操作（点一次应用一次），涂抹支持按住拖动连续应用。
-  { id: 'fill', label: '填色', key: 'F', tip: '' },
-  { id: 'paint', label: '涂抹', key: 'E', tip: '' },
-  { id: 'erase', label: '橡皮', key: 'R', tip: '' },
-  { id: 'rename', label: '改名', key: 'N', tip: '' },
-  /* 旗帜（剪贴蒙版） 选中后点击地块：无旗则选图贴上，有旗则选中并弹出悬浮窗
- */
-  { id: 'flag', label: '旗帜', key: 'T', tip: '' },
-];
 
 const state = {
   meta: null,
@@ -1460,6 +1110,14 @@ async function buildWastePerimeterFromTiles(tm, tiles) {
 }
 
 /** 开图时把周长表准备好（有像素图立刻算；分块图先给近似，后台再算精确）*/
+/**
+ * 按需建荒地周长表；自动上色启用时再调用 setupWastePerimeter()。
+ */
+function ensureWastePerimeter() {
+  if (!state.wastePerim) setupWastePerimeter();
+  return state.wastePerim;
+}
+
 function setupWastePerimeter() {
   const nWaste = buildWastePidIndex();
   state.wastePerim = new Map();
@@ -1561,7 +1219,7 @@ function wasteVoteColor(nb, prevAuto, isEra, regionTier) {
 /** 重算所有荒地的自动色，写进它们最细层节点的 LUT。返回真正变了的块数。*/
 function refreshWasteAuto() {
   if (!renderer || !renderer.setLutColor || !state.titles || !state.meta) return 0;
-  if (!state.wastePidList || !state.wastePerim || !state.wasteFineTid) return 0;
+  if (!state.wastePidList || !state.wasteFineTid) return 0;
   const grey = wasteGrey();
   const fineTid = state.wasteFineTid;
   const lut = renderer.lutData;
@@ -1580,6 +1238,7 @@ function refreshWasteAuto() {
     return n;
   };
   if (!state.wasteAuto) return writeGrey();
+  if (!ensureWastePerimeter()) return writeGrey();
 
   const nEra = eraTierCount();
   const isEra = state.tier >= 0 && state.tier < nEra;
@@ -1664,117 +1323,6 @@ function wasteWatch() {
 
 /** 切「填色·颜色」：LUT 里永远是游戏原色，所以这里只要重画一帧*/
 // ---------------------------------------------------------------- 设置页
-/** 设置页的出厂值（点「恢复默认」就回到这里）*/
-const SET_DEFAULTS = {
-  /* 背景色 / 未上色色：两项分开 bg        = 「背景颜色」默认 180,180,180
- *   unpainted = 「未上色区域」默认 150,150,150（中性灰）
- */
-  bg: null, unpainted: null,
-  /* 七行颜色：空白区域 / 无归属区域 + 海 / 不可通行海域 / 湖 / 河 / 不可通行
- *   null = 用 `NATURE_RGB`（前三行另在 `_now()` 里给了 180 / 150）
- */
-  impass: null, sea: null, isea: null, lake: null, river: null,
-  // 线宽五档 / 浓度四档（默认都取标准那一档，见 W_STEPS / PW_STEPS / CONC_STEPS）
-  /* 宽度默认一律 1.0 浓度（pa/ra/ca）不变；宽度统一为 1.0。
- * 「地方边界宽度」拆成两条：
- *   · wRegion = 「地区边界宽度」，管父级边界（多级链上层那些线）
- *   · wProv   = 「省份边界宽度」，管子级边界（本层那条线）
- *   两者默认均为 1，与单条设置相等，观感不变。
- *   旧设置键 `w` 保留：旧存档只有它，两条宽度均从它继承（见 syncParentBorder）；
- *   删除后旧存档的这两根滑条会回到默认值。
- */
-  wRegion: 1, wProv: 1, w: null,
-  pa: 50, ra: 75, ca: 100, pw: 1,
-  /* 字号拆成两块：
- *   · `fontPlace` = 地块名（含海 / 湖 / 河 / 荒地名）
- *   · `fontPower` = 势力名（剧本 / 年份那几层 + 涂出来的色块名）
- *   旧的 `font` 保留但不再读取（旧存档只有它）
- *   迁移集中在 `fontSizes()` 一处，不在各处重复实现
- */
-  fontPlace: 1, fontPower: 1,
-  /* 导入的字体：存的是族名（PDX-Font-xxx） 空串 = 用默认栈；库里的字体被删掉时，此处留着的族名匹配不上，
- *   开机时自动退回默认（见 bindFontPicker）
- */
-  fontFacePlace: '', fontFacePower: '',
-  /* 水域边界那一对
- *   不沿用省份 / 地区那一档
- *   宽度 1（六档表里那一档，与其他档位同一口径）
- *   不透明度默认 25%
- *   与「默认关闭水域边界」配合：该档默认是很淡的辅助线，
- *   界面勾选后可见，但不抢占视觉
- *   荒地那一对（wasteW / wasteA）不恢复：只点名了水域，
- *   荒地仍然没有专属边界（见 check_wiring 的退役名单）
- */
-  waterW: 1, waterA: 25,
-  /* 荒地边界那一对
- *   宽度与水域那对一致，为 1
- *   不透明度默认 100%（实心）
- *   与水域那条出厂值不同：水域 25%（很淡的辅助线），荒地 100%（实心），不可改成一致
- *   两者仍为独立一档，不沿用省份 / 地区那一档
- */
-  wasteW: 1, wasteA: 100,
-  // 背景那两条线各有一套宽度 + 浓度（可调；显示开关已去掉）
-  //   宽度跟「势力线宽」一个口径（格数 直接就是粗细）；浓度是百分比
-  // （水域 / 荒地的专属宽浓出厂值已随开关一起退役，水走普通头衔边界）
-  // 名字显示上限：按连通域面积从大到小取前 N 个
-  // 自从"一个连通域一个名字"之后，全图能有几千坨（EU4 的 1444 有 1863 坨）
-  // 标签层每帧遍历，故设上限防卡顿；数量范围 1~20。
-  // 滑杆最右那一格（21）= 无上限（省掉单独的勾选框）
-  //
-  // 默认值不可压得过低（否则国名大量不显示）：
-  // 真正决定「画面上能看见几个」的是字号门槛（√面积 × 缩放 × 0.18 ≥ 4px），
-  // 全图视图下 EU4 只放行 62 个、EU5 42 个
-  // 默认若为 12，会把门槛放出来的那些再砍掉一半，看起来「到处都没名字」
-  // 默认 12：每个国家最多留 12 个名字（本土 + 11 块殖民地）
-  labelMax: 12,
-  /* 地名上限：与「势力名称上限」同一套档位
- *   （1~21，`21` = 无上限，默认 12），也是按组各留 N 个：
- *   势力的「一组」是一个国家；地名的「一组」是一个头衔 设此上限的原因：地名改为「每个连通域一个标」之后，
- *   一个头衔底下可能有很多碎块（CK3 的飞地 / EU4 的岛群 / 群岛伯爵领）；
- *   不封顶时细层会碎成一片
- */
-  /* 地名上限
- *   （1~21，`21` = 无上限）
- *   默认从 12 改为 1：每个头衔 / 连通域只留最大的那一个标，想多显示可自行拉高
- *   `placeCapV1` 是一次性迁移标记：旧存档里仍为旧默认 12 的迁到 1，
- *   之后自行改过的值不再被覆盖
- */
-  labelPlaceMax: 1,
-  placeCapV1: 1,
-  /* 两种名称的不透明度（%）：势力名称 = 剧本 / 年份层，地名 = 地区 / 省份 / 地点层。
- *   界面称「势力名称」；其覆盖剧本 / 年份层的势力名，称「国名」会缩小范围。
- *   变量名 labelAC / alphaCountry 为历史命名，保持不变（改动面过大）。
- *   半透明可保留下方填色与边界（档位：25 / 50 / 75 / 100）。
- */
-  labelAC: 50,
-  labelAP: 50,
-  /* P 社式排版 国名 / 大地名贴着版图排（在版图里找基线 → 逐字弯曲，见 maplabels.js）
- *   `both` = 国名 + 地名 / `power` = 只排国名 / `off` = 横排
- *   旧存档没有这个键，取 `both`（新功能默认开启）
- */
-  mapNameFit: 'both',
-  // 排版调试：把基线 / 字框 / 包围盒 / 质心画出来（默认关）
-  mapNameDebug: false,
-  // 取完色切到哪个画图工具（涂抹 / 填色，可在设置里选）
-  pickTool: 'paint',
-  /* 涂色限制 `both`  = 上色 + 标记（颜色和标记名一起写）
- *   `color` = 仅上色：只改颜色，不改动已有标记（画笔框里的「标记」不生效）
- *   仅作用于「上色」；擦除仍四样一起清（否则标记会留在没有颜色的地上）
- */
-  paintLimit: 'both',
-  /* 跨剧本搜国家开启后，搜索框除当前地图外，还会按 TAG / 国名检索本机其他剧本（其他游戏地图）的 countryTags。
- *   仅搜国家（tag），不跨剧本搜地区 / 省份：地区划分因图而异。
- *   默认关闭，保持与原有搜索结果一致。
- */
-  searchCross: false,
-  // 图例（预览 + 导出共用同一套排版）
-  legend: false, legendTitle: '', legendTitleOnly: false,
-  legendPos: 'tl', legendSize: 'm', legendScale: 1, legendFont: '',
-  legendCols: 1, legendBg: '#ffffff', legendBgAlpha: 90,
-  legendBorder: '#000000', legendFg: '#111111', legendFgAuto: false,
-  legendBox: 'square', legendX: 0.04, legendY: 0.04,
-};
-
 /**
  * 两块字号的唯一取值入口。
  *
@@ -1800,18 +1348,6 @@ function fontSizes(s) {
  * 滑杆拉到满 = 无上限 该数必须与 `index.html` 那根 range 的 `max` 一致（测试中有断言校验）
  */
 const LABEL_MAX_UNLIMITED = 21;
-
-/* 线宽五档 / 浓度四档：档位较少，用下拉「选一档」比滑杆连续拖动更明确。
- *   这两张表须与 `index.html` 中五个 `<select>` 的 `value` 一致（测试中有断言校验）。
- *   浓度四档：25% / 50% / 75% / 100%。
- */
-/* 0.5 这一档用于「看细节时不想被线压住」的场合 因此线宽从 1 起改为六档
- */
-const W_STEPS = [0.5, 1, 1.5, 2, 2.5, 3];    // 地方边界宽度六档（默认 1）
-const PW_STEPS = [0.5, 1, 1.5, 2, 2.5, 3];    // 势力边界宽度六档（该值即线粗，不是倍率）默认 1
-/* 0% 这一档：那条线完全不画 等于单独关掉这一种边界而保留其余设置
- */
-const CONC_STEPS = [0, 25, 50, 75, 100];      // 边界浓度五档
 
 /**
  * 设置里某个数值项的唯一读取方式
@@ -3152,7 +2688,9 @@ function invalidate() {
   const v = viewRect();
   renderer.setView(v.x, v.y, v.w, v.h);
   labelDirty = true;
-  $('status-zoom').textContent = (state.cam.scale * 100).toFixed(0) + '%';
+  const zoomEl = $('status-zoom');
+  const zoomText = (state.cam.scale * 100).toFixed(0) + '%';
+  if (zoomEl && zoomEl.textContent !== zoomText) zoomEl.textContent = zoomText;
 }
 
 /** 按视口比例平移视角（方向键用）。invalidate 里会做边界夹取，跑不出地图*/
@@ -3298,12 +2836,14 @@ function updateHover(clientX, clientY) {
     const hl = hoverTargetTid(pid, state.hover.tids[viewTierFor(pid)]);
     // 海 / 山是背景板，不给选中，也不高亮
     applyHoverHighlight(pid, hl);
-    labelDirty = true;
+    /* 悬停高亮只改着色器状态。标签层不读 hover，不在这里置 labelDirty。 */
     updateCursor(hl, pid);
   }
   state.hover.inside = true;
 
-  $('status-pos').textContent = `${Math.floor(mx)}, ${Math.floor(my)}`;
+  const posEl = $('status-pos');
+  const posText = `${Math.floor(mx)}, ${Math.floor(my)}`;
+  if (posEl && posEl.textContent !== posText) posEl.textContent = posText;
   positionHoverCard(clientX, clientY);
 }
 
@@ -3804,45 +3344,6 @@ function realNameAtTier(pid, tid, tier) {
   const own = String((T.names && T.names[tid]) || '');
   return nameIsMeaningful(own) ? own : '';
 }
-
-/**
- * 四类类别名（河 / 湖 / 海 / 不可通行那几样） 既定口径：「没有名字的就说它是什么」
- */
-const TYPE_LABEL = { 2: '海洋', 3: '湖泊', 4: '河流', 5: '不可通行海域', 6: '不可通行区域' };
-
-/**
- * 名字显示方案（管理地图上的名字，与悬停卡片是两件事）。
- *
- *   规则：
- *    陆地：照旧
- *    湖泊：EU4/EU5 显示，其他不显示
- *    河流：CK2/CK3 不显示，其他无此设定
- *    海域：CK2/EU4/EU5/VIC3 显示，CK3 不显示
- *          HOI4 只有战略区显示，state 与 prov 不显示
- *    不可通行区域：CK3 不显示，EU4/EU5 显示，其他无此设定
- *
- *   读法（「无此设定」= 该作没有这一类，故不显示）：
- *    · 湖：EU4 / EU5 / CK2（CK2 的湖泊与河流有名字）。
- *      CK2 数据中的「湖」由构建期算出（四邻全陆地，见 `build_ck2.find_enclosed_lakes`）；
- *      该档位缺失时湖会被并进 `#sea`，属分类错误而非规则。
- *    · 河：CK2 显示；CK3 不显示；其他无此设定 → 按海处理
- *      （「无此设定」= 该作不分河这一类别，属水但落到 `kind=2`，见 `labelZoneOf`）。
- *    · 荒地（不可通行）：仅 EU4 / EU5。
- *    · 海：CK2 / EU4 / EU5 / VIC3。
- *
- *   HOI4 无需此处特判：「只有战略区显示」由数据决定：
- *   该作海名只挂在 `#sea_sr_*` / `#lake_sr_*` 上，
- *   state / prov 两层为 `#<地块号>` 占位，真名表亦无，
- *   `drawLabels` 的「占位名不出标」规则会自动拦截。
- *   VIC3 三层均有真名，照常出标。
- */
-const NAME_POLICY = {
-  land: { ck3: true, ck2: true, eu4: true, eu5: true, hoi4: true, vic3: true },
-  sea: { ck3: false, ck2: true, eu4: true, eu5: true, hoi4: true, vic3: true },
-  lake: { ck3: false, ck2: true, eu4: true, eu5: true, hoi4: false, vic3: false },
-  river: { ck3: false, ck2: true, eu4: false, eu5: false, hoi4: false, vic3: false },
-  waste: { ck3: false, ck2: false, eu4: true, eu5: true, hoi4: false, vic3: false },
-};
 
 /**
  * 该标签节点属于哪一类（与 `waterKindOf` 同一口径，仅不读 hover）。
@@ -4349,15 +3850,6 @@ function decodeKindMask(meta) {
   }
 }
 
-/** 类别码 → 设置里那一行的键 （1 陆地没有颜色行：陆地照旧用它自己的颜色）*/
-const KIND_SETTING = { 1: null, 2: 'sea', 3: 'lake', 4: 'river', 5: 'isea', 6: 'impass' };
-
-/** 七行的出厂色 （跟 `index.html` 那七行、跟 `build_data.py` 的类色一字不差）*/
-const NATURE_RGB = {
-  impass: [94, 94, 94], sea: [32, 57, 92], isea: [26, 46, 71],
-  lake: [47, 110, 150], river: [62, 136, 181],
-};
-
 /** 某一行的当前颜色（设置里没设过 → 出厂色）*/
 function natureColor(key) {
   const c = (state.set || {})[key];
@@ -4415,12 +3907,6 @@ function kindTidMap() {
   state._kindMapKey = _k;
   return m;
 }
-
-/**
- * 类别名表（身份标码 → 中文类别名） 顺序为先不可通行海域（5）再不可通行区域（6）（既定规则）
- *    1 = 陆地：没有类别名 （陆地照旧显示自己的头衔名）
- */
-const CATEGORY_NAME = { 2: '海洋', 3: '湖泊', 4: '河流', 5: '不可通行海域', 6: '不可通行区域' };
 
 /** 类别码 → 这一类的名字（悬停卡片 / 侧栏走同一处 `label` 那张表跟类别名同源）
  *   `label` 只在 `_dataName` 合格（不是占位 / 不是空）时才用
@@ -8564,7 +8050,6 @@ function bindEvents() {
         state.hover.inside = false;
         $('hover-card').hidden = true;
         renderer.setHover(null);
-        labelDirty = true;
       }
       return;
     }
@@ -8580,7 +8065,6 @@ function bindEvents() {
         state.hover.inside = false;
         $('hover-card').hidden = true;
         renderer.setHover(null);
-        labelDirty = true;
       }
       return;
     }
@@ -8598,7 +8082,6 @@ function bindEvents() {
     state.hover.inside = false;
     $('hover-card').hidden = true;
     renderer.setHover(null);
-    labelDirty = true;
   });
 
   // 右键取色（顺便把浏览器菜单挡掉）
@@ -10077,7 +9560,7 @@ function frameBody() {
     }
   }
   const _pT1 = performance.now();
-  const drew = renderer.render();
+  renderer.render();
   frameStep('旗帜框', flagTick);
   PERF.mark('render', performance.now() - _pT1);
   const now = performance.now();
@@ -10105,7 +9588,8 @@ function frameBody() {
     }
   }
 
-  if (drew || labelDirty) {
+  /* 标签只在 labelDirty 时重画；悬停等只重绘着色器的帧不重画标签。 */
+  if (labelDirty) {
     // 两套地名各自独立：原有的（头衔/地区名）和玩家的（手绘色块名），
     // 谁开着画谁，两套都开就合并成一张名单一次画完
     /*
@@ -10637,9 +10121,6 @@ function rebuildPaintBlocks(all = false, unpainted = false) {
  *   → 加 150ms 防抖（松手之后算一次就够了）。
  * @param {boolean} now true = 立刻算（开图那一次）
  */
-/** 上一次算的时候「身份相关的输入」长什么样 —— 没变就不重算 */
-/** 去掉「涂色进度」的核心签名 —— 跟 borderFieldSig 只差它时，说明这次是涂色触发的 */
-let borderFieldSigCore = '';
 /**
  * 计算粗筛位图并推给渲染器
  * 仅在加载地图时执行一次，换层 / 换粒度 / 涂色均不再调用
@@ -10648,7 +10129,7 @@ let borderFieldSigCore = '';
  * 若当作“当前层级的边界图”，每次涂色都要重算，即那 1 秒的卡顿
  */
 function refreshBorderField() {
-  if (!renderer || !renderer.setBorderDepth) return;
+  if (!renderer || !renderer.setBorderDepth || renderer.ctxLost) return;
   /* 手机上不生成（显存吃紧 退回射线：画得对，只是慢一点）*/
   const _smallScreen = (typeof window !== 'undefined') && window.innerWidth
     && window.innerWidth <= 900;
@@ -10666,6 +10147,30 @@ function refreshBorderField() {
   console.log('[粗筛] ' + msg);
   if (window.PDXLOG) window.PDXLOG.event('粗筛', msg);
   renderer.setBorderDepth(bd.bits, bd.bw, bd.h);
+}
+
+/**
+ * 把粗筛位图推迟到首帧之后计算。
+ * 它只用于加速边界射线，没有它画面也正确。
+ */
+function scheduleBorderField() {
+  if (state._borderFieldScheduled) return;
+  state._borderFieldScheduled = true;
+  const run = () => {
+    state._borderFieldScheduled = false;
+    try {
+      refreshBorderField();
+      bootMark('⑥算粗筛后');
+    } catch (err) {
+      bootMark('⑥粗筛失败: ' + (err && err.message ? err.message : err));
+      rawErr('✗ 粗筛失败：' + (err && err.message ? err.message : err));
+    }
+  };
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(() => setTimeout(run, 0));
+  } else {
+    setTimeout(run, 0);
+  }
 }
 
 
@@ -10699,36 +10204,55 @@ function buildBorderDepth(opts) {
    */
   const bw = (W + 7) >> 3;
   const bits = new Uint8Array(bw * H);
-  const _get = (x, y) => (bits[y * bw + (x >> 3)] >> (x & 7)) & 1;
-  const _set = (x, y) => { bits[y * bw + (x >> 3)] |= (1 << (x & 7)); };
   let front = [];                       // 本轮要往外扩的格（只存"新点亮"的）
+  /* ① 标轮廓：位运算内联，避免逐像素调用闭包。 */
   for (let y = 0; y < H; y++) {
     const row = y * W;
+    const bRow = y * bw;
     for (let x = 0; x < W; x++) {
       const i = row + x, p = pids[i];
       if (p <= 0) continue;
       /* 右边 / 下边是别的省 → 这一格和对面那一格都在缝上 */
       if (x + 1 < W && pids[i + 1] !== p) {
-        if (!_get(x, y)) { _set(x, y); front.push(i); }
-        if (!_get(x + 1, y)) { _set(x + 1, y); front.push(i + 1); }
+        let bi = bRow + (x >> 3), mask = 1 << (x & 7);
+        if (!(bits[bi] & mask)) { bits[bi] |= mask; front.push(i); }
+        const x1 = x + 1;
+        bi = bRow + (x1 >> 3); mask = 1 << (x1 & 7);
+        if (!(bits[bi] & mask)) { bits[bi] |= mask; front.push(i + 1); }
       }
       if (y + 1 < H && pids[i + W] !== p) {
-        if (!_get(x, y)) { _set(x, y); front.push(i); }
-        if (!_get(x, y + 1)) { _set(x, y + 1); front.push(i + W); }
+        let bi = bRow + (x >> 3), mask = 1 << (x & 7);
+        if (!(bits[bi] & mask)) { bits[bi] |= mask; front.push(i); }
+        bi += bw;
+        if (!(bits[bi] & mask)) { bits[bi] |= mask; front.push(i + W); }
       }
     }
   }
-  /* ② 膨胀 2 格：只从上一轮新点亮的那一圈往外扩 不扫全图
- * 每轮只看 newList（本轮刚点亮的）—— 不然同一轮里会连锁扩散出去 */
+  /* ② 膨胀 2 格：只从上一轮新点亮的那一圈往外扩，不扫全图。
+   *    每轮只看 front（本轮刚点亮的）—— 不然同一轮里会连锁扩散出去。 */
   for (let pass = 0; pass < 2; pass++) {
     const nextList = [];
     for (let n = 0; n < front.length; n++) {
       const i = front[n];
       const y = (i / W) | 0, x = i - y * W;
-      if (x + 1 < W && !_get(x + 1, y)) { _set(x + 1, y); nextList.push(i + 1); }
-      if (x > 0 && !_get(x - 1, y)) { _set(x - 1, y); nextList.push(i - 1); }
-      if (y + 1 < H && !_get(x, y + 1)) { _set(x, y + 1); nextList.push(i + W); }
-      if (y > 0 && !_get(x, y - 1)) { _set(x, y - 1); nextList.push(i - W); }
+      const bRow = y * bw;
+      if (x + 1 < W) {
+        const b2 = bRow + ((x + 1) >> 3), m2 = 1 << ((x + 1) & 7);
+        if (!(bits[b2] & m2)) { bits[b2] |= m2; nextList.push(i + 1); }
+      }
+      if (x > 0) {
+        const b2 = bRow + ((x - 1) >> 3), m2 = 1 << ((x - 1) & 7);
+        if (!(bits[b2] & m2)) { bits[b2] |= m2; nextList.push(i - 1); }
+      }
+      const bi = bRow + (x >> 3), mask = 1 << (x & 7);
+      if (y + 1 < H) {
+        const b2 = bi + bw;
+        if (!(bits[b2] & mask)) { bits[b2] |= mask; nextList.push(i + W); }
+      }
+      if (y > 0) {
+        const b2 = bi - bw;
+        if (!(bits[b2] & mask)) { bits[b2] |= mask; nextList.push(i - W); }
+      }
     }
     front = nextList;
   }
@@ -15099,12 +14623,10 @@ async function boot() {
      * 放在 `provPos` 那几行后、上传显卡前 —— 不依赖显卡、也不拖慢开图
      * （EU5 四万多个地块走一趟只需几毫秒） */
     state.waterKindArr = buildWaterKindMask();
-    /* 荒地自动上色的周长表
-     * 必须等 `titlemap` + `provinceIds` 都有值之后再跑
-     * —— 荒地名单来自最细层归属，周长来自像素图 / 邻接表
-     * 有整张 id 图的模式（除 EU5 原尺寸）直接扫，CK3 耗时 0.08s
-     * 分块图先按邻接表给近似，开图后再后台算精确的（见 scheduleTileWastePerimeter） */
-    setupWastePerimeter();
+    /* 只建荒地索引；周长表留给自动上色启用时按需生成（ensureWastePerimeter）。 */
+    buildWastePidIndex();
+    state.wastePerim = null;
+    state._wastePerimSeq = (state._wastePerimSeq || 0) + 1;
     /* 横跨左右的那批头衔
      * 必须排在 `state.provinceIds` + `state.titlemap` 都有值之后
      * —— 它扫的是像素图（左右两列）+ 查 `titlemap`（与上面那张表同一个约束）
@@ -15299,21 +14821,8 @@ async function boot() {
     }
     _tick('建标签索引');
 
-    /* 边界图重算一次 —— 此时层号、粒度、多级链都已确定
-     * 开图早期那次（state.tier 还是 -1）算出来的可能是空的，这次才是准的
-     * 边界图按「当前层 + 当前粒度」算身份，而这两样在 boot 前半段还没定值 */
-    /* 这里必须打点 —— 日志绿字走到「④数据OK」之后不再前进时，
-     * 上面那句 refreshBorderField() 正是「④之后、藏遮罩前」唯一的重活
-     * （它要在 CPU 上把整张图扫一遍、算粗筛位图，手机上可能很慢）
-     * 卡住即卡在它；顺利通过则说明它在手机上没有问题 */
-    bootMark('⑤算粗筛前');
-    try {
-      refreshBorderField();
-      bootMark('⑥算粗筛后');
-    } catch (err) {
-      bootMark('⑥粗筛失败: ' + (err && err.message ? err.message : err));
-      rawErr('✗ 粗筛失败：' + (err && err.message ? err.message : err));
-    }
+    /* 粗筛位图推迟到首帧之后计算（见 scheduleBorderField）。 */
+    bootMark('⑤粗筛延后');
 
     setBoot('就绪', 100);
     /* 后台把着色器升到最高可用档（不冻界面，失败维持现状） */
@@ -15471,6 +14980,7 @@ async function boot() {
     try { LOG.env('地图规模', `${meta.numTitles} ${GAME.entity} · ${meta.numProvinces} 个地块 · 数据 ${meta.generated}`); } catch (e) { /* 忽略 */ }
 
     requestAnimationFrame(frame);
+    scheduleBorderField();
     /* 遮罩是靠延时藏的，所以「黑屏」也可能是遮罩没藏掉
      * 这里打两个点：到这儿了 / 遮罩真的藏了 */
     bootMark('⑧进帧循环');

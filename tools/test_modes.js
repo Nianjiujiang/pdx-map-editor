@@ -86,11 +86,12 @@ function ok(name, cond, extra = '') {
 
 {
   const glSrc = fs.readFileSync(path.join(ROOT, 'web', 'js', 'gl.js'), 'utf8');
-  const fragStart = glSrc.indexOf('const FRAG');
-  const frag = glSrc.slice(fragStart, glSrc.indexOf('function compile'));
+  const shSrc = fs.readFileSync(path.join(ROOT, 'web', 'js', 'shader.js'), 'utf8');
+  const fragStart = shSrc.indexOf('const FRAG');
+  const frag = shSrc.slice(fragStart);
 
   const declared = [...frag.matchAll(/\buniform\s+\w+\s+(u[A-Z]\w*)/g)].map((m) => m[1]);
-  const vert = glSrc.slice(0, fragStart);
+  const vert = shSrc.slice(0, fragStart);
   const allShaders = vert + frag;
   const listM = /for \(const n of \[([\s\S]*?)\]\)/.exec(glSrc);
   const listed = listM ? [...listM[1].matchAll(/'(u[A-Z]\w*)'/g)].map((m) => m[1]) : [];
@@ -160,7 +161,7 @@ function ok(name, cond, extra = '') {
   ok('着色器没用保留字当变量名', hit.length === 0, hit.join(',') || '干净');
   // 着色器里先用后声明这种错，假 GL 编译不出来 —— 只能查源码顺序（真踩过 ✗）
   {
-    const gsrc = require('fs').readFileSync('web/js/gl.js', 'utf8');
+    const gsrc = fs.readFileSync('web/js/shader.js', 'utf8');
     const dRamp = gsrc.indexOf('float ramp = 0.5 * uMapPerPx;');
     /* ⚠ 找**多级边界混色**那个循环要用它的独有特征 ✗ ——
      *   不能拿 `for (int ex = 0; ex < 4; ex++)` 去 indexOf ✗：
@@ -181,7 +182,7 @@ function ok(name, cond, extra = '') {
   // 不再要求产物真嵌了它们 ✓（产物那一份到底嵌没嵌，由 check_standalone 按形态验 ✓）
   {
     const fs2 = require('fs');
-    const app = fs2.readFileSync('web/js/app.js', 'utf8');
+    const app = fs2.readFileSync('web/js/config.js', 'utf8');
     const bs = fs2.readFileSync('build_standalone.py', 'utf8');
     const choiceKeys = [...app.matchAll(/\{ key: '([a-z0-9]+)',\s*emb: '([a-z0-9]+)'/g)].map((m) => m[2]);
     const tableKeys = [...bs.matchAll(/\(\"([a-z0-9]+)\", \"pdx-/g)].map((m) => m[1]);
@@ -296,7 +297,7 @@ function ok(name, cond, extra = '') {
   // 着色器 uniform 不许重名/重复声明（真撞过两次 ✗）
   // 这里**不用正则**：经过几层引号转义，正则很容易被写坏（踩过 ✗）。按行切就够。
   {
-    const gsrc = require('fs').readFileSync('web/js/gl.js', 'utf8');
+    const gsrc = fs.readFileSync('web/js/shader.js', 'utf8');
     const names = [];
     for (const line of gsrc.split('\n')) {
       const s = line.trim();
@@ -317,7 +318,7 @@ function ok(name, cond, extra = '') {
   //   两边都没颜色（海 / 无主地）→ 不划 ✓；颜色不同 → 划 ✓（国家之间靠它 ✓）
   //   颜色相同 → **一律比标记** ✓（JS 给每块地都写了标记：涂过的=你填的名、没涂的=它原版的国名 ✓）
   {
-    const g2 = require('fs').readFileSync('web/js/gl.js', 'utf8');
+    const g2 = fs.readFileSync('web/js/shader.js', 'utf8');
     /* **涂色边界看「颜色 + 标记」** ✓ 判据一个字没变，
      *   只是搬进了 `viewsDiffer(A, B)` —— 好让射线循环**起点那一侧只算一次** ✗
      *   （原来每步重算两边：约 10 次纹理采样 ✗ 现在是"起点算一次 + 每步只算对面" ✓ 省一半 ✓）*/
@@ -340,7 +341,7 @@ function ok(name, cond, extra = '') {
   //         另开一趟 dWaste 按**「填色边界」那套宽浓**画 ✓
   //         （只加新的不让旧的 = 同一条缝画两遍，粗的压细的 ✗）
   {
-    const g3 = require('fs').readFileSync('web/js/gl.js', 'utf8');
+    const g3 = fs.readFileSync('web/js/shader.js', 'utf8');
     const nWaste = (g3.match(/, true\)\);/g) || []).length;
     const nNorm = (g3.match(/, false\)\);/g) || []).length;
     /* 🔴🔴 **这一段 2026-10-16 整块按新口径重写** ✗✗（handover §3.4 第 9 步 ✓）
@@ -1229,7 +1230,7 @@ const factory = new Function(
      *     一个都不许动 ✓（动了老存档、老包、缓存目录全接不上 ✓）
      *     `brand: 'VIC'` + `brandSmall: '3'` 是招牌，也不动 ✓ */
     {
-      const _a = fs.readFileSync(path.join(ROOT, 'web', 'js', 'app.js'), 'utf8');
+      const _a = fs.readFileSync(path.join(ROOT, 'web', 'js', 'config.js'), 'utf8');
       /* ⚠ **别拿 `indexOf('saveKey')` 当"这个对象到哪儿结束"的锚点** ✗✗ ——
        *   我第一版就这么写的 ✓ 结果那段注释里**我自己提了一句 `saveKey`** ✗
        *   → 切出来的片段是空的 → 断言报"(没找到)" → **假红** ✓
@@ -1314,8 +1315,9 @@ const factory = new Function(
     const _fineT = st.meta.tiers.length - 1;   // LAST_TIER 这时还没定义（TDZ）✗
     // 工具按钮是 JS 按 TOOLS 生成的（不在 index.html 里）→ 工具表查源码、弹窗查页面 ✓
     const appSrc = require('fs').readFileSync('web/js/app.js', 'utf8');
+    const cfgSrc = require('fs').readFileSync('web/js/config.js', 'utf8');
     ok('改名工具在工具表里、弹窗控件也在',
-       /id: 'rename'/.test(appSrc) && /id="rename-input"/.test(HTML)
+       /id: 'rename'/.test(cfgSrc) && /id="rename-input"/.test(HTML)
        && /id="rename-ok"/.test(HTML) && /id="rename-cancel"/.test(HTML),
        'onclick=' + (typeof ex.renameAt === 'function'));
 
@@ -1324,11 +1326,11 @@ const factory = new Function(
     //   · 涂抹（E）—— 按住拖刷一片（原来的「涂色」✓）
     //   · 橡皮（R）—— 擦回原样（原来的「还原」✓）
     ok('工具表里有 填色 / 涂抹 / 橡皮（顺序：吸管 → 填色 → 涂抹 → 橡皮 ✓）',
-       /id: 'fill', label: '填色'/.test(appSrc)
-       && /id: 'paint', label: '涂抹'/.test(appSrc)
-       && /id: 'erase', label: '橡皮'/.test(appSrc)
-       && appSrc.indexOf("id: 'fill'") < appSrc.indexOf("id: 'paint'"),
-       '填色在前=' + (appSrc.indexOf("id: 'fill'") < appSrc.indexOf("id: 'paint'")));
+       /id: 'fill', label: '填色'/.test(cfgSrc)
+       && /id: 'paint', label: '涂抹'/.test(cfgSrc)
+       && /id: 'erase', label: '橡皮'/.test(cfgSrc)
+       && cfgSrc.indexOf("id: 'fill'") < cfgSrc.indexOf("id: 'paint'"),
+       '填色在前=' + (cfgSrc.indexOf("id: 'fill'") < cfgSrc.indexOf("id: 'paint'")));
     ok('「填色」不参与按住拖动连发（只有涂抹 / 橡皮置 painting ✓）',
        /painting = \(state\.tool === 'paint' \|\| state\.tool === 'erase'\)/.test(appSrc)
        && /state\.tool === 'paint' \|\| state\.tool === 'fill'/.test(appSrc),
@@ -1403,7 +1405,8 @@ const factory = new Function(
       /* 🔴 2026-10-17 用户："设置里的地名最高上限改为1" ✓
        *   默认值从 12 改成 1（老存档的旧默认 12 会迁一次，见 app.js 的 placeCapV1 ✓） */
       ok('地名上限默认 = 1（2026-10-17 用户定的 ✓）',
-         /labelPlaceMax: 1,/.test(appSrc) && ex.labelPlaceMaxValue() === 1,
+         /labelPlaceMax: 1,/.test(fs.readFileSync(path.join(ROOT, 'web', 'js', 'config.js'), 'utf8'))
+         && ex.labelPlaceMaxValue() === 1,
          `labelPlaceMaxValue=${ex.labelPlaceMaxValue()}`);
       ok('地名上限按 **tid** 分组截断（不是全局取前 N ✗）',
          /const per = new Map\(\)/.test(appSrc)
@@ -1432,7 +1435,7 @@ const factory = new Function(
      *   ② **默认宽度一律 1.0**（原来 pw/waterW/wasteW 是 1.5 ✗）
      *   ⚠ 浓度（pa/ra/ca）**不动** ✗ 用户说的是"宽度都是 1.0" ✓ */
     {
-      const a = fs.readFileSync(path.join(ROOT, "web", "js", "app.js"), "utf8");
+      const a = fs.readFileSync(path.join(ROOT, "web", "js", "config.js"), "utf8");
       const h = fs.readFileSync(path.join(ROOT, "web", "index.html"), "utf8");
       const _tables = (a.match(/const [A-Z_]+_STEPS = \[[^\]]*\]/g) || []);
       const _wTables = _tables.filter((s) => !/CONC_STEPS/.test(s));
@@ -1503,14 +1506,17 @@ const factory = new Function(
            '两个都没勾 ✓');
       }
     }
-    ok('宽度 / 浓度档位表都在 app 里（宽度每张都含 0.5 ✓ 浓度含 0 ✓）',
-         (appSrc.match(/const [A-Z_]+_STEPS = \[[^\]]*\]/g) || [])
+    {
+      const _cfg = fs.readFileSync(path.join(ROOT, "web", "js", "config.js"), "utf8");
+      ok('宽度 / 浓度档位表都在 config 里（宽度每张都含 0.5 ✓ 浓度含 0 ✓）',
+         (_cfg.match(/const [A-Z_]+_STEPS = \[[^\]]*\]/g) || [])
            .filter((s) => !/CONC_STEPS/.test(s)).length >= 2
-         && (appSrc.match(/const [A-Z_]+_STEPS = \[[^\]]*\]/g) || [])
+         && (_cfg.match(/const [A-Z_]+_STEPS = \[[^\]]*\]/g) || [])
            .filter((s) => !/CONC_STEPS/.test(s)).every((s) => /\[0\.5,/.test(s))
-         && /const CONC_STEPS = \[0, 25, 50, 75, 100\]/.test(appSrc)
+         && /const CONC_STEPS = \[0, 25, 50, 75, 100\]/.test(_cfg)
          /* ⚠ 同样**不点名**具体表名 ✗ —— 名字换过（BG_STEPS 那张没了 ✓）
             这条只管"宽度表从 0.5 起、浓度表含 0" ✓（见上面那段说明 ✓）*/);
+    }
       // **边界那九条全是滑条** ✓（用户定的）—— 档位靠 min/max/step 锁住 ✓ 不用下拉 ✓
       //   线宽：0.5~3 步长 0.5 ✓（六档）  浓度：0~100 步长 25 ✓（五档，含 0% = 不画 ✓）
       /* ✅ **2026-10-21 起控件换成步进器 / 分段条** ✗：`set-xxx` 不再是 `<input type=range>`
@@ -1845,17 +1851,18 @@ const factory = new Function(
        *   原文盯的是"水域那对在、**荒地那对已退役**"✗ ——
        *     荒地那对 2026-10-15 退役过 ✓ 这一轮**又请回来了** ✓（用的还是原来的 id ✓）
        *   → 改成量：**水 + 荒地各一对，四条都在** ✓ 而且**各认自己的出厂值** ✓ */
+      const _cfgB = fs.readFileSync(path.join(ROOT, 'web', 'js', 'config.js'), 'utf8');
       ok('设置页有「水域 / 荒地」各一对边界滑条（宽 + 不透明度 ✓）',
          ['set-water-w', 'set-water-a', 'set-waste-w', 'set-waste-a']
            .every((id) => HTML.includes('id="' + id + '"'))
          && !HTML.includes('set-water-on') && !HTML.includes('set-waste-on')
-         && /waterW: 1, waterA: 25/.test(appSrc)
+         && /waterW: 1, waterA: 25/.test(_cfgB)
          /* 🔴 **荒地的出厂值 2026-10-17 改成了 100%（实心）** ✗
           *   用户原话："荒地边界默认100%"✓
           *   ⚠ **它跟水域那条不再是一个值** ✗（水域 25% = 很淡的辅助线 ✓）
           *     所以这两条**必须各写各的** ✓ 别图省事合成一条 ✗ */
-         && /wasteW: 1, wasteA: 100/.test(appSrc)
-         && !/wasteW: 1, wasteA: 25/.test(appSrc)
+         && /wasteW: 1, wasteA: 100/.test(_cfgB)
+         && !/wasteW: 1, wasteA: 25/.test(_cfgB)
          /* ⚠ 别写成 !/waterOn|wasteOn/ ✗ —— 注释里引用着色器判据时会出现 wasteOnly，
           *   而它正好以 wasteOn 开头 → **误伤** ✓（踩过一次 ✓）
           *   这里要查的是"有没有这两个**字段**"，所以只认 waterOn: / waterOn= 那种写法 ✓ */
@@ -2712,7 +2719,7 @@ const factory = new Function(
   // 着色器：用在前、定义在后的函数必须有前置声明
   // （GLSL 编译只在浏览器里跑，自测看不到 —— 上一版就是这里漏了，浏览器直接报编译失败）
   {
-    const src3 = require('fs').readFileSync('web/js/gl.js', 'utf8');
+    const src3 = fs.readFileSync('web/js/shader.js', 'utf8');
     const a3 = src3.indexOf('precision');
     const b3 = src3.indexOf('`;', a3);
     const code3 = src3.slice(a3, b3 > 0 ? b3 : src3.length);
@@ -3157,7 +3164,7 @@ const factory = new Function(
          ex.renderer.paintOnly === true, 'paintOnly=' + ex.renderer.paintOnly);
     }
     st.tier = _svT4; st._layerSig = null; ex.syncLayerSwitches();
-    const g3 = require('fs').readFileSync('web/js/gl.js', 'utf8');
+    const g3 = fs.readFileSync('web/js/shader.js', 'utf8');
     /* 新口径（用户定的 ✓）：填色边界那条线 = **颜色 + 标记**，颜色取"显示出来的那个" ✓
      *   · 两边都没颜色（海 / 无主地）→ 不划 ✓
      *   · 一边有一边没有 / 颜色不同 → 划 ✓（**国家之间靠颜色这条** ✓）
@@ -4816,7 +4823,7 @@ const factory = new Function(
      *     · 判据 = **两侧都是水（荒地）** ✚ **编辑层头衔不同** ✓
      *       （缺后半句 = 一整片水域/荒地内部每格都画线 → 密密麻麻网格 ✓）*/
     {
-      const _g = fs.readFileSync('web/js/gl.js', 'utf8');
+      const _g = fs.readFileSync('web/js/shader.js', 'utf8');
       const dirs = (_g.match(/for \(int di = 0; di < 4; di\+\+\)/g) || []).length;
       const loops = (_g.match(/for \(int k = 1; k <= MAXR; k\+\+\)/g) || []).length;
       ok('边界射线只有一趟（4 方向 × MAXR 一个循环，所有通道共用采样）',
@@ -4841,13 +4848,13 @@ const factory = new Function(
        /* ⚠ 2026-10-19：取数从 `texelFetch(uKindTex…)` 换成了 `u8At(uKindTex…)` ✗
         *   —— 整数纹理退役、R8 归一化解码（见 gl.js 的 u8At ✓）
         *   这条钉的是**"读的是身份标、而且那格取的是编辑层"**，不是取数写法 ✓ */
-       /bool wasteIs\(ivec2 q\)[\s\S]{0,400}u8At\(uKindTex/.test(fs.readFileSync('web/js/gl.js', 'utf8'))
-       && /v\.tid = titleAt\(v\.pid, uEditTier\)/.test(fs.readFileSync('web/js/gl.js', 'utf8'))
-       && !/v\.waste = wasteAlphaOf\(titleAt\(pidAt\(ip\), uTier\)\)/.test(fs.readFileSync('web/js/gl.js', 'utf8')));
+       /bool wasteIs\(ivec2 q\)[\s\S]{0,400}u8At\(uKindTex/.test(fs.readFileSync('web/js/shader.js', 'utf8'))
+       && /v\.tid = titleAt\(v\.pid, uEditTier\)/.test(fs.readFileSync('web/js/shader.js', 'utf8'))
+       && !/v\.waste = wasteAlphaOf\(titleAt\(pidAt\(ip\), uTier\)\)/.test(fs.readFileSync('web/js/shader.js', 'utf8')));
     /* **GLSL 里的声明/定义不许重复** ✗（我脚本化改代码时插了两遍 → 编译失败 → 白屏 ✓ 踩过 ✓）
      *   JS 语法检查抓不到（都在模板字符串里 ✗）、桩也不真编译 GLSL ✗ 所以只能数出现次数 ✓ */
     {
-      const _g = fs.readFileSync('web/js/gl.js', 'utf8');
+      const _g = fs.readFileSync('web/js/shader.js', 'utf8');
       const _cnt = (pat) => (_g.match(new RegExp(pat, 'g')) || []).length;
       const _dupes = [];
       for (const pat of ['bool viewsDiffer\\(', 'CellView cellViewOf\\(']) {
@@ -4912,9 +4919,10 @@ const factory = new Function(
      *   shader 里**只许那三个全局常量**带 const，函数体里一个都不许有 ✗ */
     {
       const _gl = fs.readFileSync('web/js/gl.js', 'utf8');
-      const _s = _gl.indexOf('const FRAG =');       // 从 **它之后** 开始扫 ✓（它本身是 JS ✗）
-      const _e = _gl.indexOf('}`;', _s);
-      const _bad = (_gl.slice(_s + 20, _e).match(/^\s*const\s+\S.*$/gm) || [])
+      const _sh = fs.readFileSync('web/js/shader.js', 'utf8');
+      const _s = _sh.indexOf('const FRAG =');       // 从 **它之后** 开始扫 ✓（它本身是 JS ✗）
+      const _e = _sh.indexOf('}`;', _s);
+      const _bad = (_sh.slice(_s + 20, _e).match(/^\s*const\s+\S.*$/gm) || [])
         .map((x) => x.trim())
         .filter((x) => !/^const (uint NONE|vec3 OUTSIDE|int MAXR|int PRESCREEN_MIN_R)\b/.test(x));
       ok('GLSL 里只有那三个全局常量用 const（函数体里用会编不过 ✗）',
@@ -4924,12 +4932,15 @@ const factory = new Function(
        *   画布到三千多万像素（手机才 260 万 ✗ 差十几倍 ✓）
        *   现在按总量封顶，超了自动降 dpr，并顺手关掉那 4 点超采样 ✓
        *   普通 1080p（≈200 万）在限额内 → 一点不受影响 ✓ */
+      const _rs = fs.readFileSync('web/js/render-scale.js', 'utf8');
+      const _lb = fs.readFileSync('web/js/labels.js', 'utf8');
       ok('画布总像素封顶（超了自动降 dpr + 关 4 点超采样 ✓）',
-         /const MAX_CANVAS_PX = 2\.6e6/.test(_gl)
-         && /if \(px > MAX_CANVAS_PX\)/.test(_gl)
-         && /this\.lowRes = true/.test(_gl)
-         && /this\.noAA \|\| this\.lowRes/.test(_gl),
-         (fs.readFileSync('web/js/gl.js', 'utf8').match(/MAX_CANVAS_PX = ([\d.e]+)/) || [])[1] || '?');
+         /MAX_CANVAS_PX = 2\.6e6/.test(_rs)
+         && /fitCanvasDpr\(cssW, cssH, rawDpr\)/.test(_gl)
+         && /this\.lowRes = dpr !== rawDpr/.test(_gl)
+         && /this\.noAA \|\| this\.lowRes/.test(_gl)
+         && /fitCanvasDpr\(this\.cssW, this\.cssH/.test(_lb),
+         (_rs.match(/MAX_CANVAS_PX = ([\d.e]+)/) || [])[1] || '?');
     }
     /* **顶栏布局**（用户定的 ✓）：
      *   教程 + 署名在**左侧工具栏右边**；**「文件」收尾在最右**（导入 / 导出都在它菜单里 ✓）
@@ -5001,7 +5012,7 @@ const factory = new Function(
    */
   {
     const fs2 = require('fs');
-    const pickJs = (s) => [...s.matchAll(/'([A-Za-z0-9_]+\.js)'|"([A-Za-z0-9_]+\.js)"/g)]
+    const pickJs = (s) => [...s.matchAll(/'([A-Za-z0-9_-]+\.js)'|"([A-Za-z0-9_-]+\.js)"/g)]
       .map((m) => m[1] || m[2]);
     const grab = (src, re) => { const m = src.match(re); return m ? m[0] : ''; };
     const buildList = pickJs(grab(fs2.readFileSync('build_standalone.py', 'utf8'),
@@ -5878,7 +5889,18 @@ const factory = new Function(
        *   验四件事：周长表建出来了 / 最细层层号传给了渲染器 /
        *   过半的邻居颜色能写进最细节点 / 关掉开关回退荒地灰 ✓ */
       {
-        ok('荒地自动上色：周长表建出来了（每块荒地都能查到邻居与边长）',
+        const _autoSaved = st.wasteAuto;
+        ok('荒地自动上色：默认关闭时周长表不预建（开图不扫整张省图 ✓）',
+           st.wasteAuto === false && st.wastePerim == null
+             && !!st.wastePidList && st.wastePidList.length > 0,
+           `荒地块 ${st.wastePidList ? st.wastePidList.length : 0} · 周长表 ${st.wastePerim ? st.wastePerim.size : 0}`);
+        st.wasteAuto = true;
+        st._wasteSig = null;
+        ex.refreshWasteAuto();          // 打开自动上色 → 按需建周长表
+        st.wasteAuto = _autoSaved;
+        st._wasteSig = null;
+        try { ex.refreshWasteAuto(); } catch (err) { /* 恢复灰 */ }
+        ok('荒地自动上色：周长表按需建出来了（每块荒地都能查到邻居与边长）',
            !!st.wastePidList && st.wastePidList.length > 0
              && !!st.wastePerim && st.wastePerim.size > 0,
            `荒地块 ${st.wastePidList ? st.wastePidList.length : 0} · 周长表 ${st.wastePerim ? st.wastePerim.size : 0}`);
@@ -5890,7 +5912,7 @@ const factory = new Function(
         /* 静态守卫：着色器里必须真的按 uFineTier 取荒地那份色 ✓
          *   （只把 uniform 传进去、着色器不读 = 画面一点变化都没有 ✗）*/
         {
-          const glsrc = fs.readFileSync(path.join(ROOT, 'web', 'js', 'gl.js'), 'utf8');
+          const glsrc = fs.readFileSync(path.join(ROOT, 'web', 'js', 'shader.js'), 'utf8');
           ok('荒地自动上色：着色器按 uFineTier 取色（不是 uTier / uEditTier ✗）',
              /titleAt\(pid, uFineTier\)/.test(glsrc) && /_fc\.a > 0\.5/.test(glsrc));
           /* 🔴 **顺序守卫** ✗✗（2026-10-17 用户报的 CK3 问题 ✓）
